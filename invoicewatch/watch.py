@@ -34,6 +34,8 @@ STATUS_JA = {
     "bad_number": "登録番号の形の誤り",
     "no_date": "日付が無く判定できない",
 }
+KIND_JA = {"1": "個人", "2": "法人"}
+_CHECK_DIGIT_NOTE = "法人番号の検査用数字と合いません"
 ALERT = {"revoked", "expired", "not_found", "deleted", "bad_number", "not_yet", "no_date"}
 
 _NUM_KEYS = ("registratedNumber", "registrationNumber", "registration_number", "number", "登録番号")
@@ -310,7 +312,7 @@ def check_partners(partners, records, on=None, limit=None):
         num, notes = normalize_regno(p.get("registration_number"))
         item = {"name": p.get("name", ""), "input": p.get("registration_number", ""), "number": num,
                 "date": p.get("date", "") or "", "notes": list(p.get("notes") or []) + list(notes), "status": None, "public_name": "", "name_match": None,
-                "registration_date": "", "disposal_date": "", "expire_date": ""}
+                "registration_date": "", "disposal_date": "", "expire_date": "", "update_date": "", "kind": ""}
         if not num:
             item["status"] = "bad_number"
         elif num not in records:
@@ -329,10 +331,16 @@ def check_partners(partners, records, on=None, limit=None):
             elif str(p.get("date") or "").strip():
                 item["date_unreadable"] = True
                 item["notes"].append(f"取引日「{p.get('date')}」が読めません。{on.isoformat()} の時点で仮に判定したので、取引日を直して確かめてください")
+            # 人格区分(1=個人・2=法人)。個人事業者の登録番号は法人番号ではないので、法人番号の検査用数字の注意は出さない
+            item["kind"] = KIND_JA.get(rec.get("kind", ""), "")
+            if item["kind"] == "個人":
+                item["notes"] = [n for n in item["notes"] if not n.startswith(_CHECK_DIGIT_NOTE)]
             item["public_name"] = rec.get("name", "")
             item["registration_date"] = rec.get("registrationDate", "")
             item["disposal_date"] = rec.get("disposalDate", "")
             item["expire_date"] = rec.get("expireDate", "")
+            # 確かめた証拠: 判定に使った公表の記録の更新年月日(いつの公表内容で判定したか。あとで説明できるように残す)
+            item["update_date"] = rec.get("updateDate", "")
             if item["public_name"] and item["name"]:
                 item["name_match"] = _norm_name(item["public_name"]) == _norm_name(item["name"])
                 if not item["name_match"]:
