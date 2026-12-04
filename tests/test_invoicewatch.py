@@ -55,6 +55,14 @@ class TestCheck(unittest.TestCase):
         self.assertEqual(x["status_ja"], "取消")
         self.assertTrue(x["name_match"])  # (株) と 株式会社 は同じとみなす
 
+    def test_evidence_update_date(self):
+        # 確かめた証拠: 判定に使った公表の記録の更新年月日を返す。公表データに無い取引先は空
+        self.assertEqual(self.by["(株)見本工業"]["update_date"], "2026-11-05")
+        self.assertEqual(self.by["見本商事株式会社"]["update_date"], "2023-10-01")
+        for x in self.res["results"]:
+            if x["status"] in ("not_found", "bad_number"):
+                self.assertEqual(x["update_date"], "")
+
     def test_name_change(self):
         x = self.by["見本運輸合同会社"]
         self.assertEqual(x["status"], "registered")
