@@ -1,0 +1,51 @@
+"""結果を人が読む文にする(--text・--demo)。前回から変わった取引先を一番上に出す。"""
+
+_CHANGE = {
+    "status": lambda c: f"{c.get('before')} → {c.get('now')}",
+    "name": lambda c: f"公表の名称 「{c.get('before')}」 → 「{c.get('now')}」",
+    "new": lambda c: f"一覧に追加(今は {c.get('now')})",
+    "removed": lambda c: f"一覧から外れた(前回は {c.get('before')})",
+}
+
+
+def _who(name, number, kind):
+    label = "(個人事業者)" if kind == "個人" else ""
+    return f"{name or '(名前なし)'}{label} {number or ''}".rstrip()
+
+
+def format_text(res):
+    """check_partners の結果(changes・attribution があれば それも)を、日本語の短い報告にする"""
+    rows = res.get("results", [])
+    kinds = {(r.get("number") or r.get("input"), r.get("name")): r.get("kind", "") for r in rows}
+    n_ind = sum(1 for r in rows if r.get("kind") == "個人")
+    head = f"取引先インボイス見張り {res.get('on')} の時点 — 取引先 {len(rows)}件"
+    if n_ind:
+        head += f"(うち個人事業者 {n_ind}件)"
+    out = [head]
+    if res.get("skipped"):
+        out.append(f"(上限のため {res['skipped']}件は確かめていません)")
+    if res.get("first_run"):
+        out.append("")
+        out.append("■ 初回です。今回の結果を記録しました。次回から、変わった取引先だけを先頭に出します")
+    elif "changes" in res:
+        ch = res["changes"]
+        out.append("")
+        out.append(f"■ 前回から変わった取引先: {len(ch)}件" + ("(変化なし)" if not ch else ""))
+        for c in ch:
+            kind = kinds.get((c.get("number"), c.get("name")), "")
+            out.append(f"  - {_who(c.get('name'), c.get('number'), kind)}: {_CHANGE.get(c.get('kind'), lambda c: str(c))(c)}")
+    alerts = [r for r in rows if r.get("alert")]
+    out.append("")
+    out.append(f"■ 要確認: {len(alerts)}件")
+    for r in alerts:
+        out.append(f"  - {_who(r.get('name'), r.get('number') or r.get('input'), r.get('kind'))}: {r.get('status_ja')}")
+        for n in r.get("notes", []):
+            out.append(f"      {n}")
+    ok = len(rows) - len(alerts)
+    out.append("")
+    out.append(f"■ 問題なし: {ok}件")
+    if res.get("attribution"):
+        out.append("")
+        out.append(res["attribution"])
+    out.append("国税庁の公式の道具ではなく、税務の助言でもありません。大事な取引は公表サイトでも確かめてください")
+    return "\n".join(out) + "\n"
