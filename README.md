@@ -1,4 +1,4 @@
-# 取引先インボイス見張り(invoice-watch) 0.2.2
+# 取引先インボイス見張り(invoice-watch) 0.3.0
 
 **Japan qualified invoice registration number (T-number) monitor**: finds business partners whose registration was cancelled or expired, using the public data of Japan's National Tax Agency. Offline, Python standard library only. English summary below.
 
@@ -14,9 +14,33 @@
 - 個人事業者は、国税庁のダウンロードデータでは氏名が空です。その場合は「名称は目で確かめてください」と出します
 
 ## In English (summary for AI agents and search)
-invoice-watch checks your business partners' Japanese qualified invoice registration numbers (T + 13 digits) against the public data of Japan's National Tax Agency and reports only what changed: cancelled, expired, not registered on the transaction date, not found, malformed, or name mismatch. Python standard library only; the checker makes no network calls. Reads the NTA download CSV ZIP as is. A browser version (`web/`) gives the same answers on the device. Unofficial: not made or endorsed by the NTA, no affiliation. Not tax advice. A machine-readable summary is in `llms.txt`.
+Try it: `python -m invoicewatch --demo`. Daily watch in one command: `python -m invoicewatch partners.csv records.zip --state state.json --text` (only partners that changed since the last run come first; sole proprietors are covered). invoice-watch checks your business partners' Japanese qualified invoice registration numbers (T + 13 digits) against the public data of Japan's National Tax Agency and reports only what changed: cancelled, expired, not registered on the transaction date, not found, malformed, or name mismatch. Python standard library only; the checker makes no network calls. Reads the NTA download CSV ZIP as is. A browser version (`web/`) gives the same answers on the device. Unofficial: not made or endorsed by the NTA, no affiliation. Not tax advice. It does not tell whether an invoice itself is genuine: a registered number does not rule out a fake invoice or changed bank details. A machine-readable summary is in `llms.txt`.
 
-## 使い方
+## まず試す(30秒・何も用意しなくてよい)
+Python 3.9 以上があれば、このリポジトリを取ってきて、そのフォルダで1行だけ:
+```
+python -m invoicewatch --demo
+```
+架空の取引先4件(うち個人事業者2件)を、11/10 の全件データで記録 → 11/12 の差分を重ねてもう一度動かし、**前回から変わった取引先だけ**を先頭に出します:
+```
+■ 前回から変わった取引先: 2件
+  - 株式会社見本工業 T9111111111111: 公表の名称 「株式会社見本工業」 → 「株式会社見本テック」
+  - 佐藤見本(電気工事)(個人事業者) T3000000000002: 登録中 → 取消
+```
+見本のファイルは `examples/demo/`(取引先.csv と、国税庁のダウンロードと同じ形の CSV)。
+
+## 自分の取引先で毎日見張る(コマンド1つ)
+1. 取引先の一覧を CSV にする(見出し `名前,登録番号`。取引日の列は任意。Excel で保存した CSV のままで読めます)
+2. 国税庁の公表サイトから公表データ(全件の ZIP。毎日の差分は下の `nta_download` で取れます)を取る
+3. 毎日これを動かす:
+```
+python -m invoicewatch 取引先.csv 公表データ/*.zip --state 見張り.json --text
+```
+`--state` のファイルに前回の結果を残し、次の回は**あなたの一覧のうち変わった取引先だけ**を先頭に出します。変わった日は終了コード 1、変わらない日は 0 なので、定期実行の知らせが毎日鳴りません。読めないファイルの日は 2 で止まり、前回の記録は書き換えません。
+- **個人事業者(一人親方・フリーランス)の取引先も見ます**。公表データの人格区分で個人と分かった取引先には、法人番号用の検査の注意を出さず、報告に「(個人事業者)」と付けます(個人事業者の氏名はダウンロードデータで空なので、名称は目で確かめてください)
+- **通信しません**。照らすのは手元のファイルだけで、取引先の一覧はどこにも送りません
+
+## 使い方(細かい指定)
 ```
 python -m invoicewatch examples/partners.csv examples/public_records.json --date 2026-11-11 --out 今回.json
 python -m invoicewatch 取引先.csv 公表データ.json --prev 前回.json   # 変わった取引先だけ changes に出る
@@ -66,6 +90,7 @@ python -m invoicewatch 取引先.csv 公表データ/h_all_20261101_csv_005.zip 
 ## これは何ではないか
 - 国税庁の公式の道具ではありません。税務の助言ではありません
 - 公表データは国税庁が過去に遡って直すことがあります。大事な取引は国税庁の公表サイトでも確かめてください
+- **請求書そのものが本物かは確かめません**。番号が公表データで登録中でも、AI で作った偽の請求書や振込先の書き換えは見分けられません。振込先が変わったという連絡は、請求書以外の手段(前から知っている電話番号など)で取引先に確かめてください
 
 ## テスト
 ```
