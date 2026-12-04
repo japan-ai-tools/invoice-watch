@@ -29,9 +29,9 @@ process.stdout.write(JSON.stringify({res, diff: IW.diffResults(prev, res), csv: 
 '''
 
 
-def run_node(on="2026-11-11", limit="-"):
-    r = subprocess.run(["node", "-e", NODE_RUN, str(WEB / "watch.js"), str(EX / "partners.csv"),
-                        str(EX / "public_records.json"), on, limit],
+def run_node(on="2026-11-11", limit="-", partners=None, records=None):
+    r = subprocess.run(["node", "-e", NODE_RUN, str(WEB / "watch.js"), str(partners or EX / "partners.csv"),
+                        str(records or EX / "public_records.json"), on, limit],
                        capture_output=True, text=True, encoding="utf-8", timeout=60)
     if r.returncode != 0:
         raise AssertionError(r.stderr)
@@ -39,7 +39,7 @@ def run_node(on="2026-11-11", limit="-"):
 
 
 KEYS = ("name", "input", "number", "date", "notes", "status", "status_ja", "public_name", "name_match",
-        "registration_date", "disposal_date", "expire_date", "alert")
+        "registration_date", "disposal_date", "expire_date", "update_date", "alert", "kind")
 
 
 @unittest.skipUnless(shutil.which("node"), "node が無い")
@@ -58,6 +58,17 @@ class TestSameAsPython(unittest.TestCase):
             self.assertEqual(js["summary"], py["summary"], on)
             for a, b in zip(js["results"], py["results"]):
                 self.assertEqual({k: a[k] for k in KEYS}, {k: b[k] for k in KEYS}, on)
+
+    def test_demo_individuals_match(self):
+        # 0.3.0: 個人事業者(人格区分=1)の取引先は、法人番号の検査用数字の注意を出さない。JS も同じ答え
+        d = EX / "demo"
+        js = run_node("2026-11-10", partners=d / "取引先.csv", records=d / "公表データ_全件_20261110.csv")["res"]
+        p = load_partners_csv((d / "取引先.csv").read_text(encoding="utf-8"))
+        r = load_public_records((d / "公表データ_全件_20261110.csv").read_bytes())
+        py = check_partners(p, r, on="2026-11-10")
+        self.assertEqual([x["kind"] for x in js["results"]], ["法人", "法人", "個人", "個人"])
+        for a, b in zip(js["results"], py["results"]):
+            self.assertEqual({k: a[k] for k in KEYS}, {k: b[k] for k in KEYS})
 
     def test_free_limit(self):
         js = run_node(limit="3")["res"]
@@ -136,6 +147,12 @@ class TestInputEdgesJs(unittest.TestCase):
 
     def test_shift_jis_decoded(self):
         self.assertEqual(self.run_edges()["sjis"], "名前,登録番号")
+
+    def test_csv_export_keeps_attribution(self):
+        # 公表サイトの利用規約(出典と加工した旨の記載)。書き出した CSV の最後の行に残す
+        from invoicewatch import ATTRIBUTION_DOWNLOAD
+        out = run_node()
+        self.assertEqual(out["csv"].rstrip("\r\n").splitlines()[-1], ATTRIBUTION_DOWNLOAD)
 
     def test_csv_formula_neutralized(self):
         csv = self.run_edges()["csv"]
