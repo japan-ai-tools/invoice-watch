@@ -318,6 +318,8 @@
     return out;
   }
 
+  var KIND_JA = { "1": "個人", "2": "法人" };
+
   function checkPartners(partners, records, on, limit) {
     on = toDate(on) || today();
     var results = [], skipped = 0;
@@ -326,7 +328,7 @@
       var nr = normalizeRegno(p.registration_number), num = nr[0];
       var item = { name: p.name || "", input: p.registration_number || "", number: num, date: p.date || "",
         notes: (p.notes || []).concat(nr[1]),
-        status: null, public_name: "", name_match: null, registration_date: "", disposal_date: "", expire_date: "" };
+        status: null, public_name: "", name_match: null, registration_date: "", disposal_date: "", expire_date: "", update_date: "", kind: "" };
       if (!num) item.status = "bad_number";
       else if (!records[num]) item.status = "not_found";
       else {
@@ -343,10 +345,15 @@
           item.date_unreadable = true;
           item.notes.push("取引日「" + p.date + "」が読めません。" + on + " の時点で仮に判定したので、取引日を直して確かめてください");
         }
+        // 人格区分(1=個人・2=法人)。個人事業者の登録番号は法人番号ではないので、法人番号の検査用数字の注意は出さない
+        item.kind = KIND_JA[rec.kind || ""] || "";
+        if (item.kind === "個人") item.notes = item.notes.filter(function (n) { return n.indexOf("法人番号の検査用数字と合いません") !== 0; });
         item.public_name = rec.name || "";
         item.registration_date = rec.registrationDate || "";
         item.disposal_date = rec.disposalDate || "";
         item.expire_date = rec.expireDate || "";
+        // 確かめた証拠: 判定に使った公表の記録の更新年月日
+        item.update_date = rec.updateDate || "";
         if (item.public_name && item.name) {
           item.name_match = normName(item.public_name) === normName(item.name);
           if (!item.name_match) item.notes.push("公表の名称は「" + item.public_name + "」です。取引先の名前と違います(番号の取り違えか名称の変更)");
@@ -398,13 +405,16 @@
       if (/^[=+\-@\t\r\n]/.test(v)) return '"\'' + v.replace(/"/g, '""') + '"';
       return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
     }
-    var head = ["名前", "登録番号", "状態", "公表の名称", "名称の一致", "登録年月日", "取消年月日", "失効年月日", "要確認", "メモ"];
+    var head = ["名前", "登録番号", "状態", "公表の名称", "名称の一致", "登録年月日", "取消年月日", "失効年月日", "公表の更新年月日", "要確認", "メモ"];
     var lines = [head.join(",")];
     res.results.forEach(function (r) {
       lines.push([r.name, r.number || r.input, r.status_ja, r.public_name,
         r.name_match === null ? "" : (r.name_match ? "一致" : "違う"),
-        r.registration_date, r.disposal_date, r.expire_date, r.alert ? "要確認" : "", r.notes.join(" / ")].map(cell).join(","));
+        r.registration_date, r.disposal_date, r.expire_date, r.update_date, r.alert ? "要確認" : "", r.notes.join(" / ")].map(cell).join(","));
     });
+    // 公表サイトの利用規約: 使うときは出典と、編集・加工したことを書く。書き出した CSV を人に渡しても出典が残るよう最後の行に入れる
+    lines.push("");
+    lines.push(cell(ATTRIBUTION_DOWNLOAD));
     return lines.join("\r\n") + "\r\n";
   }
 
