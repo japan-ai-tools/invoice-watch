@@ -1,15 +1,23 @@
-"""python -m invoicewatch 取引先.csv 公表データ [公表データ ...] [--source download|api] [--prev 前回.json] [--date 2026-11-11] [--out 今回.json]
+"""python -m invoicewatch 取引先.csv 公表データ [公表データ ...] [--source download|api] [--prev 前回.json | --state 見張り.json]
+                        [--date 2026-11-11] [--out 今回.json] [--text]
+python -m invoicewatch --demo   # 見本のデータで「前回から変わった取引先だけ」が出る所を見る(何も用意しなくてよい)
+
+--state を付けると、前回の結果をそのファイルから読み、今回の結果を同じファイルに書く(毎日の見張りがコマンド1つ)。
 
 公表データは古い順にいくつでも渡せる(例: 全件の ZIP → 差分の ZIP を日付順)。後のものが前のものに重なる。
 
 終了コード: 0 = 要確認なし / 1 = 要確認あり(知らせる) / 2 = 動かせなかった(ファイルが無い・読めない・形が違う)。
+--state のときの 1 は「前回から変わった取引先がある」(初回は要確認があるか)。変わらない日は 0 なので、知らせが毎日鳴らない。
 定期実行では 2 を「見張りが止まった」として別に扱える。
 """
 import argparse
 import json
+import os
 import sys
 import zipfile
 from pathlib import Path
+
+from .report import format_text
 
 from .watch import (ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD, check_partners, count_records, decode_text, diff_results,
                     load_partners_csv, load_public_records, merge_records)
@@ -17,14 +25,23 @@ from .watch import (ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD, check_partners, count
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="invoicewatch", description="取引先の登録番号を国税庁の公表データと照らす(通信しない)")
-    ap.add_argument("partners")
-    ap.add_argument("records", nargs="+", help="公表データ(ダウンロードの ZIP・CSV、Web-API の JSON)。古い順")
+    ap.add_argument("partners", nargs="?")
+    ap.add_argument("records", nargs="*", help="公表データ(ダウンロードの ZIP・CSV、Web-API の JSON)。古い順")
     ap.add_argument("--source", choices=("download", "api"), default="download",
                     help="公表データの出どころ(取得元の表示が変わる)。既定は download(公表サイトのダウンロード)")
-    ap.add_argument("--prev")
+    ap.add_argument("--prev", help="前回の結果(JSON)。変わった取引先だけを changes に出す")
+    ap.add_argument("--state", help="見張りの記録(JSON)。あれば前回として読み、今回の結果で上書きする")
     ap.add_argument("--date")
     ap.add_argument("--out")
+    ap.add_argument("--text", action="store_true", help="JSON ではなく、人が読む日本語の報告を出す")
+    ap.add_argument("--demo", action="store_true", help="見本のデータ(examples/demo/)で2日分を動かして見せる")
     a = ap.parse_args(argv)
+    if a.demo:
+        return demo()
+    if not a.partners or not a.records:
+        ap.error("取引先の CSV と公表データを渡してください(まず試すなら python -m invoicewatch --demo)")
+    if a.prev and a.state:
+        ap.error("--prev と --state は どちらか1つにしてください")
     try:
         partners = load_partners_csv(decode_text(Path(a.partners).read_bytes()))
         records = merge_records(*(load_public_records(Path(f).read_bytes()) for f in a.records))
@@ -33,6 +50,12 @@ def main(argv=None):
         res = check_partners(partners, records, on=a.date)
         if a.prev:
             res["changes"] = diff_results(json.loads(Path(a.prev).read_text(encoding="utf-8")), res)
+        elif a.state:
+            st = Path(a.state)
+            if st.exists():
+                res["changes"] = diff_results(json.loads(st.read_text(encoding="utf-8")), res)
+            else:
+                res["first_run"] = True
     except (OSError, ValueError, UnicodeDecodeError, zipfile.BadZipFile) as e:  # json.JSONDecodeError は ValueError の仲間
         print(f"invoicewatch: 動かせませんでした: {e}", file=sys.stderr)
         return 2
@@ -40,8 +63,42 @@ def main(argv=None):
     text = json.dumps(res, ensure_ascii=False, indent=2)
     if a.out:
         Path(a.out).write_text(text, encoding="utf-8")
-    print(text)
+    if a.state:
+        _write_state(Path(a.state), text)
+    print(format_text(res) if a.text else text, end="" if a.text else "\n")
+    if a.state and not res.get("first_run"):
+        return 1 if res["changes"] else 0
     return 1 if res["alerts"] else 0
+
+
+def _write_state(path, text):
+    """途中で止まっても前回の記録が壊れないように、別のファイルに書いてから置き換える"""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+DEMO_DIR = Path(__file__).resolve().parent.parent / "examples" / "demo"
+
+
+def demo(out=None):
+    """見本で2日分を動かす: 11/10 の全件で記録 → 11/12 の差分を重ねて、変わった取引先だけを出す"""
+    out = out or sys.stdout
+    d = DEMO_DIR
+    if not d.is_dir():
+        print(f"invoicewatch: 見本のフォルダ {d} がありません(リポジトリを丸ごと取ってきてから試してください)", file=sys.stderr)
+        return 2
+    partners = load_partners_csv(decode_text((d / "取引先.csv").read_bytes()))
+    full = load_public_records((d / "公表データ_全件_20261110.csv").read_bytes())
+    diff = load_public_records((d / "公表データ_差分_20261112.csv").read_bytes())
+    day1 = check_partners(partners, full, on="2026-11-10")
+    day2 = check_partners(partners, merge_records(full, diff), on="2026-11-12")
+    day2["changes"] = diff_results(day1, day2)
+    day2["attribution"] = ATTRIBUTION_DOWNLOAD
+    print("見本(架空の取引先・架空の番号)で、11/10 に記録 → 11/12 にもう一度動かした結果です。\n"
+          "ふだんは: python -m invoicewatch 取引先.csv 公表データ.zip --state 見張り.json --text\n", file=out)
+    print(format_text(day2), file=out, end="")
+    return 0
 
 
 if __name__ == "__main__":
