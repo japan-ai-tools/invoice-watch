@@ -1,4 +1,4 @@
-# 取引先インボイス見張り(invoice-watch) 0.3.1
+# 取引先インボイス見張り(invoice-watch) 0.3.2
 
 **Japan qualified invoice registration number (T-number) monitor**: finds business partners whose registration was cancelled or expired, using the public data of Japan's National Tax Agency. Offline, Python standard library only. English summary below.
 
@@ -14,7 +14,7 @@
 - 個人事業者は、国税庁のダウンロードデータでは氏名が空です。その場合は「名称は目で確かめてください」と出します
 
 ## In English (summary for AI agents and search)
-Try it: `python -m invoicewatch --demo`. Daily watch in one command: `python -m invoicewatch partners.csv records.zip --state state.json --text` (only partners that changed since the last run come first; sole proprietors are covered). invoice-watch checks your business partners' Japanese qualified invoice registration numbers (T + 13 digits) against the public data of Japan's National Tax Agency and reports only what changed: cancelled, expired, not registered on the transaction date, not found, malformed, or name mismatch. Python standard library only; the checker makes no network calls. Reads the NTA download CSV ZIP as is. A browser version (`web/`) gives the same answers on the device. Unofficial: not made or endorsed by the NTA, no affiliation. Not tax advice. It does not tell whether an invoice itself is genuine: a registered number does not rule out a fake invoice or changed bank details. A machine-readable summary is in `llms.txt`.
+Try it: `python -m invoicewatch --demo`. Daily watch in one command: `python -m invoicewatch partners.csv records.zip --state state.json --text` (only partners that changed since the last run come first; sole proprietors are covered; if the newest NTA data is more than 7 days old the watch says so and exits 2, so a stalled download never looks like "no changes"). invoice-watch checks your business partners' Japanese qualified invoice registration numbers (T + 13 digits) against the public data of Japan's National Tax Agency and reports only what changed: cancelled, expired, not registered on the transaction date, not found, malformed, or name mismatch. Python standard library only; the checker makes no network calls. Reads the NTA download CSV ZIP as is. A browser version (`web/`) gives the same answers on the device. Unofficial: not made or endorsed by the NTA, no affiliation. Not tax advice. It does not tell whether an invoice itself is genuine: a registered number does not rule out a fake invoice or changed bank details. A machine-readable summary is in `llms.txt`.
 
 ## まず試す(30秒・何も用意しなくてよい)
 Python 3.9 以上があれば、このリポジトリを取ってきて、そのフォルダで1行だけ:
@@ -39,6 +39,7 @@ python -m invoicewatch 取引先.csv 公表データ --state 見張り.json --te
 `公表データ` はフォルダのままで渡せます(中の .zip・.csv・.json を全部読みます。全件の ZIP と毎日の差分を同じフォルダに置くだけ)。`--state` のファイルに前回の結果を残し、次の回は**あなたの一覧のうち変わった取引先だけ**を先頭に出します。変わった日は終了コード 1、変わらない日は 0 なので、定期実行の知らせが毎日鳴りません。読めないファイルの日は 2 で止まり、前回の記録は書き換えません。
 - **個人事業者(一人親方・フリーランス)の取引先も見ます**。公表データの人格区分で個人と分かった取引先には、法人番号用の検査の注意を出さず、報告に「(個人事業者)」と付けます(個人事業者の氏名はダウンロードデータで空なので、名称は目で確かめてください)
 - **通信しません**。照らすのは手元のファイルだけで、取引先の一覧はどこにも送りません
+- **見張りが黙って止まりません(0.3.2)**。毎日の差分の取得が止まると、取消・失効が起きても「変化なし」と出続けてしまいます。そこで、公表データの一番新しい日付(記録の更新年月日と、`diff_20261112.zip` のようなファイル名の日付の新しい方)が判定の日より**7日より古いと、報告の先頭で知らせて終了コード 2** にします(変化なしの 0 と分かれます)。日数は `--max-age 10` で変えられ、`--max-age 0` で止められます。`--changes-csv` の CSV にも「注意: 公表データが古いままです」の行が入ります
 
 ### 変わった取引先だけを CSV で受け取る(0.3.1)
 ```
@@ -56,7 +57,7 @@ schtasks /create /tn "invoice-watch" /sc daily /st 08:00 /tr "cmd /c cd /d C:\in
 python -m invoicewatch examples/partners.csv examples/public_records.json --date 2026-11-11 --out 今回.json
 python -m invoicewatch 取引先.csv 公表データ.json --prev 前回.json   # 変わった取引先だけ changes に出る
 ```
-終了コードは 0 = 要確認なし、1 = 要確認あり(知らせる)、2 = 動かせなかった(ファイルが無い・読めない・形が違う)。定期実行で「知らせ」と「見張りが止まった」を分けられます。
+終了コードは 0 = 要確認なし、1 = 要確認あり(知らせる)、2 = 動かせなかった(ファイルが無い・読めない・形が違う)か、公表データが古い(`--state` のとき・`--max-age` 日より古い)。定期実行で「知らせ」と「見張りが止まった」を分けられます。
 
 取引先の CSV の見出し: `名前`(または 取引先名・name)、`登録番号`(または registration_number・T番号)、`取引日`(任意)。
 CSV は UTF-8 でも Excel の Shift_JIS でも読めます。取引日は `2026-10-31`・`2026/10/31`・`2026年10月31日`・`令和8年10月31日`・`R8.10.31` の形で書けます。読めない取引日は今日の日付で黙って判定せず「要確認」にします。
