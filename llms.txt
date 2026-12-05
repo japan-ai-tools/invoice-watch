@@ -6,7 +6,8 @@
 
 ## Use it
 - Try in 30 seconds, nothing to prepare: `python -m invoicewatch --demo` (fictional partners incl. 2 sole proprietors; shows only the partners that changed between two days)
-- Daily watch in one command: `python -m invoicewatch partners.csv records.zip --state state.json --text` (keeps the last result in state.json; exit 1 only when a partner changed since last run, 2 when it could not run and the state is left untouched)
+- Daily watch in one command: `python -m invoicewatch partners.csv records_folder --state state.json --text` (keeps the last result in state.json; exit 1 only when a partner changed since last run, 2 when it could not run and the state is left untouched)
+- Changed partners only, as an Excel-ready CSV: add `--changes-csv changed.csv` (with `--state` or `--prev`). A partner that became cancelled/expired carries that date (`since`), so invoices on or after it can be checked. Records can be passed as a folder (all .zip/.csv/.json inside)
 - [README](README.md): install-free usage, CLI exit codes (0 = nothing to check, 1 = needs attention, 2 = could not run), CSV headers
 - [Python API](invoicewatch/watch.py): `load_partners_csv`, `load_public_records`, `check_partners(partners, records, on="YYYY-MM-DD")`, `diff_results(prev, res)`
 - [Daily diff download](invoicewatch/nta_download.py): fetches only the NTA "公表情報ダウンロード" diff page and ZIP files (no scraping of the search screen, which the site terms prohibit)
