@@ -233,6 +233,43 @@ def count_records(records):
     return {"numbers": len(records), "records": sum(len(v) for v in records.values())}
 
 
+def data_as_of(records):
+    """公表データの新しさ: 読めた記録の中で一番新しい更新年月日(無ければ登録・取消・失効の日)。
+    毎日の差分を重ねていれば、ほぼ最後に取れた差分の日になる。読めなければ ""。"""
+    best = None
+    for recs in (records or {}).values():
+        for r in recs:
+            d = _to_date(r.get("updateDate")) or max(
+                (x for x in (_to_date(r.get(k)) for k in ("registrationDate", "disposalDate", "expireDate")) if x), default=None)
+            if d and (best is None or d > best):
+                best = d
+    return best.isoformat() if best else ""
+
+
+_FILE_DAY = re.compile(r"(?<![0-9])(20[0-9]{2})(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])(?![0-9])")
+
+
+def date_in_name(name):
+    """ファイル名の中の日付(公表サイトのファイルは diff_20261112.zip・h_all_20261101_csv_005.zip の形)。無ければ None"""
+    found = [date(int(y), int(m), int(d)) for y, m, d in _FILE_DAY.findall(str(name)) if _to_date(f"{y}-{m}-{d}")]
+    return max(found) if found else None
+
+
+def freshness(records, on=None, max_age=7, names=()):
+    """公表データが古すぎないか(差分の取得が止まると、見張りは「変化なし」と言い続けてしまう)。
+    データの日付 = 記録の一番新しい更新年月日と、ファイル名の日付(diff_20261112.zip など)の新しい方。
+    返り値: {"data_as_of", "age_days", "max_age", "stale"}。max_age が 0 か None なら stale は常に False。
+    日付の分からないデータは stale にしない(age_days は None)"""
+    on = on or date.today()
+    if isinstance(on, str):
+        on = _to_date(on) or date.today()
+    days = [d for d in [_to_date(data_as_of(records))] + [date_in_name(n) for n in names] if d]
+    as_of = max(days).isoformat() if days else ""
+    age = (on - _to_date(as_of)).days if as_of else None
+    stale = bool(max_age) and age is not None and age > max_age
+    return {"data_as_of": as_of, "age_days": age, "max_age": max_age or 0, "stale": stale}
+
+
 def _pick(records):
     """最新の記録を1つ選ぶ(latest=1 を優先、次に更新年月日の新しいもの)。"""
     def key(r):
@@ -421,6 +458,12 @@ def changes_to_csv(res, attribution=None):
             todo = "番号の取り違えか名称の変更かを取引先に確かめる"
         w.writerow([_csv_cell(x) for x in (c.get("name"), c.get("number"), kind, _KIND_CHANGE_JA.get(c.get("kind"), c.get("kind")),
                                            c.get("before", ""), c.get("now", ""), c.get("since", ""), todo)])
+    f = res.get("freshness") or {}
+    if f.get("stale"):
+        # 変わった取引先が0件でも「変化なし」と読まれないよう、古いことを CSV の中にも書く
+        w.writerow([])
+        w.writerow([_csv_cell(f"注意: 公表データが古いままです(一番新しい更新 {f['data_as_of']}・{f['age_days']}日前)。"
+                              "差分の取得が止まっていないか確かめてください")])
     # 公表サイトの利用規約: 出典と、加工したことを書く。CSV を人に渡しても残るよう最後の行に入れる
     w.writerow([])
     w.writerow([_csv_cell(attribution or ATTRIBUTION_DOWNLOAD)])
