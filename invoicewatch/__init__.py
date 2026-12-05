@@ -4,7 +4,7 @@ from .watch import (ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD, DOWNLOAD_COLUMNS, cha
                     diff_results, freshness, load_partners_csv, load_public_records, merge_records, normalize_regno, read_download_zip,
                     status_on)
 
-__version__ = "0.3.2"
+__version__ = "0.3.3"
 __all__ = ["ATTRIBUTION_API", "ATTRIBUTION_DOWNLOAD", "DOWNLOAD_COLUMNS", "changes_to_csv", "check_partners", "count_records", "data_as_of", "decode_text",
            "diff_results", "freshness", "format_text", "load_partners_csv", "load_public_records", "merge_records", "normalize_regno",
            "read_download_zip", "status_on", "__version__"]
