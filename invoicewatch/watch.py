@@ -375,8 +375,13 @@ def diff_results(prev, cur):
             changes.append({"kind": "new", "name": r["name"], "number": r["number"], "now": r["status_ja"]})
             continue
         if o.get("status") != r.get("status"):
-            changes.append({"kind": "status", "name": r["name"], "number": r["number"],
-                            "before": STATUS_JA.get(o.get("status"), o.get("status")), "now": r["status_ja"]})
+            c = {"kind": "status", "name": r["name"], "number": r["number"],
+                 "before": STATUS_JA.get(o.get("status"), o.get("status")), "now": r["status_ja"]}
+            # 取消・失効になったときは、その日付も一緒に届ける(この日より後の取引の請求書を確かめる目安。0.3.1)
+            since = {"revoked": r.get("disposal_date"), "expired": r.get("expire_date")}.get(r.get("status"))
+            if since:
+                c["since"] = since
+            changes.append(c)
         # 今回の名称が空なのは「変わった」ではなく「載っていない」(個人事業者の氏名はダウンロードデータから削除される。
         # 公表サイト よくある質問 3-3・3-5)。Web-API の結果からダウンロードに切り替えた日に、名称の変更と誤って知らせない
         if o.get("public_name") and r.get("public_name") and o.get("public_name") != r.get("public_name"):
@@ -387,3 +392,36 @@ def diff_results(prev, cur):
             changes.append({"kind": "removed", "name": o.get("name"), "number": o.get("number"),
                             "before": STATUS_JA.get(o.get("status"), o.get("status"))})
     return changes
+
+
+CHANGES_CSV_HEAD = ["名前", "登録番号", "区分", "変わったこと", "前回", "今回", "取消・失効の日", "確かめること"]
+_KIND_CHANGE_JA = {"status": "状態", "name": "公表の名称", "new": "一覧に追加", "removed": "一覧から外れた"}
+
+
+def _csv_cell(v):
+    """先頭が = + - @ タブ 改行 のセルは、Excel が式として動かさないよう ' を付ける(CSVインジェクション対策)"""
+    v = "" if v is None else str(v)
+    return "'" + v if v[:1] in ("=", "+", "-", "@", "\t", "\r", "\n") else v
+
+
+def changes_to_csv(res, attribution=None):
+    """前回から変わった取引先だけを CSV の文字にする(Excel で開ける。BOM は書き出す側でつける)。
+    変わった取引先が無い日は見出しの行だけになる。毎日の見張りの結果をメールに添える・共有フォルダに置く用。"""
+    rows = res.get("results", [])
+    kinds = {(r.get("number") or r.get("input"), r.get("name")): r.get("kind", "") for r in rows}
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\r\n")
+    w.writerow(CHANGES_CSV_HEAD)
+    for c in res.get("changes") or []:
+        kind = kinds.get((c.get("number"), c.get("name")), "")
+        todo = ""
+        if c.get("kind") == "status" and c.get("since"):
+            todo = f"{c['since']} 以後の取引の請求書(登録番号・控除の扱い)を確かめる"
+        elif c.get("kind") == "name":
+            todo = "番号の取り違えか名称の変更かを取引先に確かめる"
+        w.writerow([_csv_cell(x) for x in (c.get("name"), c.get("number"), kind, _KIND_CHANGE_JA.get(c.get("kind"), c.get("kind")),
+                                           c.get("before", ""), c.get("now", ""), c.get("since", ""), todo)])
+    # 公表サイトの利用規約: 出典と、加工したことを書く。CSV を人に渡しても残るよう最後の行に入れる
+    w.writerow([])
+    w.writerow([_csv_cell(attribution or ATTRIBUTION_DOWNLOAD)])
+    return buf.getvalue()
