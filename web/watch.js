@@ -387,7 +387,13 @@
     Object.keys(b).forEach(function (k) {
       var r = b[k], o = a[k];
       if (!o) { changes.push({ kind: "new", name: r.name, number: r.number, now: r.status_ja }); return; }
-      if (o.status !== r.status) changes.push({ kind: "status", name: r.name, number: r.number, before: STATUS_JA[o.status] || o.status, now: r.status_ja });
+      if (o.status !== r.status) {
+        var c = { kind: "status", name: r.name, number: r.number, before: STATUS_JA[o.status] || o.status, now: r.status_ja };
+        // 取消・失効になったときは、その日付も一緒に届ける(Python の diff_results と同じ。0.3.1)
+        var since = r.status === "revoked" ? r.disposal_date : (r.status === "expired" ? r.expire_date : "");
+        if (since) c.since = since;
+        changes.push(c);
+      }
       // 今回の名称が空なのは「載っていない」(個人事業者の氏名はダウンロードデータに無い)。名称の変更とは言わない
       if (o.public_name && r.public_name && o.public_name !== r.public_name) changes.push({ kind: "name", name: r.name, number: r.number, before: o.public_name, now: r.public_name });
     });
