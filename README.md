@@ -1,4 +1,4 @@
-# 取引先インボイス見張り(invoice-watch) 0.3.2
+# 取引先インボイス見張り(invoice-watch) 0.3.3
 
 **Japan qualified invoice registration number (T-number) monitor**: finds business partners whose registration was cancelled or expired, using the public data of Japan's National Tax Agency. Offline, Python standard library only. English summary below.
 
@@ -14,7 +14,7 @@
 - 個人事業者は、国税庁のダウンロードデータでは氏名が空です。その場合は「名称は目で確かめてください」と出します
 
 ## In English (summary for AI agents and search)
-Try it: `python -m invoicewatch --demo`. Daily watch in one command: `python -m invoicewatch partners.csv records.zip --state state.json --text` (only partners that changed since the last run come first; sole proprietors are covered; if the newest NTA data is more than 7 days old the watch says so and exits 2, so a stalled download never looks like "no changes"). invoice-watch checks your business partners' Japanese qualified invoice registration numbers (T + 13 digits) against the public data of Japan's National Tax Agency and reports only what changed: cancelled, expired, not registered on the transaction date, not found, malformed, or name mismatch. Python standard library only; the checker makes no network calls. Reads the NTA download CSV ZIP as is. A browser version (`web/`) gives the same answers on the device. Unofficial: not made or endorsed by the NTA, no affiliation. Not tax advice. It does not tell whether an invoice itself is genuine: a registered number does not rule out a fake invoice or changed bank details. A machine-readable summary is in `llms.txt`.
+Try it: `python -m invoicewatch --demo`. Daily watch in one command: `python -m invoicewatch partners.csv records.zip --state state.json --text` (only partners that changed since the last run come first; sole proprietors are covered; if the newest NTA data is more than 7 days old the watch says so and exits 2, so a stalled download never looks like "no changes"; one registration number used for two different partner names in your list is flagged as a likely copy error). invoice-watch checks your business partners' Japanese qualified invoice registration numbers (T + 13 digits) against the public data of Japan's National Tax Agency and reports only what changed: cancelled, expired, not registered on the transaction date, not found, malformed, or name mismatch. Python standard library only; the checker makes no network calls. Reads the NTA download CSV ZIP as is. A browser version (`web/`) gives the same answers on the device. Unofficial: not made or endorsed by the NTA, no affiliation. Not tax advice. It does not tell whether an invoice itself is genuine: a registered number does not rule out a fake invoice or changed bank details. A machine-readable summary is in `llms.txt`.
 
 ## まず試す(30秒・何も用意しなくてよい)
 Python 3.9 以上があれば、このリポジトリを取ってきて、そのフォルダで1行だけ:
@@ -38,6 +38,7 @@ python -m invoicewatch 取引先.csv 公表データ --state 見張り.json --te
 ```
 `公表データ` はフォルダのままで渡せます(中の .zip・.csv・.json を全部読みます。全件の ZIP と毎日の差分を同じフォルダに置くだけ)。`--state` のファイルに前回の結果を残し、次の回は**あなたの一覧のうち変わった取引先だけ**を先頭に出します。変わった日は終了コード 1、変わらない日は 0 なので、定期実行の知らせが毎日鳴りません。読めないファイルの日は 2 で止まり、前回の記録は書き換えません。
 - **個人事業者(一人親方・フリーランス)の取引先も見ます**。公表データの人格区分で個人と分かった取引先には、法人番号用の検査の注意を出さず、報告に「(個人事業者)」と付けます(個人事業者の氏名はダウンロードデータで空なので、名称は目で確かめてください)
+- **番号の写し間違いに気づけます(0.3.3)**。別の取引先の番号を写してしまうと、その番号も公表データでは「登録中」と出ます。個人事業者は公表の氏名が空なので名称の食い違いでも気づけません。そこで、**一覧の中で同じ登録番号が別の名前の取引先にも使われていたら、両方を要確認**にして相手の名前を出します(「(株)見本」と「株式会社見本」のような書き方の違いは同じ取引先として扱います。同じ取引先を取引日ごとに何行書いても印は付きません)
 - **通信しません**。照らすのは手元のファイルだけで、取引先の一覧はどこにも送りません
 - **見張りが黙って止まりません(0.3.2)**。毎日の差分の取得が止まると、取消・失効が起きても「変化なし」と出続けてしまいます。そこで、公表データの一番新しい日付(記録の更新年月日と、`diff_20261112.zip` のようなファイル名の日付の新しい方)が判定の日より**7日より古いと、報告の先頭で知らせて終了コード 2** にします(変化なしの 0 と分かれます)。日数は `--max-age 10` で変えられ、`--max-age 0` で止められます。`--changes-csv` の CSV にも「注意: 公表データが古いままです」の行が入ります
 
