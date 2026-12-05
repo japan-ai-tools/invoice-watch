@@ -61,6 +61,27 @@
     return [n, notes];
   }
 
+  // 一覧の中で同じ登録番号が別の名前の取引先にも使われていれば印を付ける(0.3.3。Python の _mark_same_number と同じ)
+  function markSameNumber(results) {
+    var names = new Map();
+    results.forEach(function (r) {
+      var nm = normName(r.name);
+      if (!r.number || !nm) return;
+      if (!names.has(r.number)) names.set(r.number, new Map());
+      if (!names.get(r.number).has(nm)) names.get(r.number).set(nm, r.name);
+    });
+    results.forEach(function (r) {
+      var seen = names.get(r.number);
+      if (!seen || seen.size < 2) return;
+      var mine = normName(r.name), others = [];
+      seen.forEach(function (v, k) { if (k !== mine) others.push(v); });
+      if (!mine || !others.length) return;
+      r.same_number_as = others;
+      r.notes.push("一覧の中で同じ登録番号が「" + others.join("」「") + "」にも使われています。" +
+        "どちらかの番号の写し間違いの恐れがあります(同じ相手の別の呼び名なら問題ありません)");
+    });
+  }
+
   function normName(s) {
     s = nfkc(s).replace(/[\s・.,、。]/g, "");
     var pairs = [["(株)", "株式会社"], ["(有)", "有限会社"], ["(同)", "合同会社"], ["(合)", "合同会社"],
@@ -362,8 +383,12 @@
         }
       }
       item.status_ja = STATUS_JA[item.status];
-      item.alert = !!ALERT[item.status] || item.name_match === false || !!item.date_unreadable;
       results.push(item);
+    });
+    markSameNumber(results);
+    results.forEach(function (item) {
+      item.alert = !!ALERT[item.status] || item.name_match === false || !!item.date_unreadable ||
+        !!(item.same_number_as && item.same_number_as.length);
     });
     var summary = {};
     Object.keys(STATUS_JA).forEach(function (s) {
