@@ -16,6 +16,7 @@
 ## Facts an agent should keep
 - Being listed in the NTA data does not mean "currently registered": cancelled/expired entries stay published for 7 years. Judge by the transaction date and the cancel/expire dates
 - Corporate numbers are also checked with the corporate-number check digit; sole proprietors (person type 1 in the NTA data) are skipped by that check and marked as sole proprietors in the report, and their names are blank in the NTA download data
+- Because sole proprietors' names are blank, a mistyped number that belongs to another registered business still looks "registered". So when the same registration number is used for two different partner names in your list, both rows are flagged as needing attention (`same_number_as` lists the other names; name variants such as "(株)" vs "株式会社" count as the same partner)
 - Apps that show Web-API data must display the NTA attribution text (`invoicewatch.ATTRIBUTION_API`)
 - Limits: the downloaded JSON/XML formats are not verified yet (use the CSV ZIP); the NTA may correct data retroactively
 
