@@ -385,11 +385,37 @@ def check_partners(partners, records, on=None, limit=None):
             elif not item["public_name"]:
                 item["notes"].append("公表データに名称がありません(個人事業者はダウンロードデータで氏名が空)。名称は目で確かめてください")
         item["status_ja"] = STATUS_JA[item["status"]]
-        item["alert"] = item["status"] in ALERT or item["name_match"] is False or bool(item.get("date_unreadable"))
         results.append(item)
+    _mark_same_number(results)
+    for item in results:
+        item["alert"] = (item["status"] in ALERT or item["name_match"] is False or bool(item.get("date_unreadable"))
+                         or bool(item.get("same_number_as")))
     return {"on": on.isoformat(), "results": results, "skipped": skipped,
             "summary": {s: sum(1 for r in results if r["status"] == s) for s in STATUS_JA},
             "alerts": sum(1 for r in results if r["alert"])}
+
+
+def _mark_same_number(results):
+    """一覧の中で、同じ登録番号が別の名前の取引先にも使われていれば、その行に印を付ける(0.3.3)。
+    番号を写し間違えると、別の取引先の番号でも公表データでは「登録中」と出てしまう。法人なら公表の名称との食い違いで
+    気づけるが、個人事業者はダウンロードデータで氏名が空なので、一覧の中の重なりが ほぼ唯一の手がかりになる。
+    名前は _norm_name でそろえて比べる(「(株)見本」と「株式会社見本」は同じ)。同じ名前で取引日だけ違う行は印を付けない"""
+    names = {}
+    for r in results:
+        nm = _norm_name(r.get("name"))
+        if r.get("number") and nm:
+            names.setdefault(r["number"], {}).setdefault(nm, r.get("name"))
+    for r in results:
+        seen = names.get(r.get("number")) or {}
+        if len(seen) < 2:
+            continue
+        mine = _norm_name(r.get("name"))
+        others = [v for k, v in seen.items() if k != mine]
+        if not mine or not others:
+            continue
+        r["same_number_as"] = others
+        r["notes"].append("一覧の中で同じ登録番号が「" + "」「".join(others) + "」にも使われています。"
+                          "どちらかの番号の写し間違いの恐れがあります(同じ相手の別の呼び名なら問題ありません)")
 
 
 def diff_results(prev, cur):
