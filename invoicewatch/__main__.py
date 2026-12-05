@@ -1,5 +1,6 @@
 """python -m invoicewatch 取引先.csv 公表データ [公表データ ...] [--source download|api] [--prev 前回.json | --state 見張り.json]
                         [--date 2026-11-11] [--out 今回.json] [--text] [--changes-csv 変わった取引先.csv]
+                        [--max-age 7]
 python -m invoicewatch --demo   # 見本のデータで「前回から変わった取引先だけ」が出る所を見る(何も用意しなくてよい)
 
 --state を付けると、前回の結果をそのファイルから読み、今回の結果を同じファイルに書く(毎日の見張りがコマンド1つ)。
@@ -8,7 +9,8 @@ python -m invoicewatch --demo   # 見本のデータで「前回から変わっ�
 フォルダを渡すと、その中の .zip・.csv・.json を全部読む(Windows のコマンドプロンプトは * を広げないので、毎日の見張りはフォルダで渡すと楽)。
 
 
-終了コード: 0 = 要確認なし / 1 = 要確認あり(知らせる) / 2 = 動かせなかった(ファイルが無い・読めない・形が違う)。
+終了コード: 0 = 要確認なし / 1 = 要確認あり(知らせる) / 2 = 動かせなかった(ファイルが無い・読めない・形が違う)
+            か、--state の見張りで公表データが --max-age 日より古い(差分の取得が止まっている恐れ)。
 --state のときの 1 は「前回から変わった取引先がある」(初回は要確認があるか)。変わらない日は 0 なので、知らせが毎日鳴らない。
 定期実行では 2 を「見張りが止まった」として別に扱える。
 """
@@ -21,7 +23,7 @@ from pathlib import Path
 
 from .report import format_text
 
-from .watch import (ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD, changes_to_csv, check_partners, count_records, decode_text, diff_results,
+from .watch import (ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD, changes_to_csv, check_partners, count_records, decode_text, diff_results, freshness,
                     load_partners_csv, load_public_records, merge_records)
 
 
@@ -37,6 +39,8 @@ def main(argv=None):
     ap.add_argument("--out")
     ap.add_argument("--text", action="store_true", help="JSON ではなく、人が読む日本語の報告を出す")
     ap.add_argument("--changes-csv", help="前回から変わった取引先だけを CSV(Excel で開ける)に書く。--prev か --state と一緒に使う")
+    ap.add_argument("--max-age", type=int, default=None,
+                    help="公表データの一番新しい更新日が、判定の日より この日数より古いと知らせる(--state の既定は 7・0 で止める)")
     ap.add_argument("--demo", action="store_true", help="見本のデータ(examples/demo/)で2日分を動かして見せる")
     a = ap.parse_args(argv)
     if a.demo:
@@ -54,6 +58,12 @@ def main(argv=None):
         n = count_records(records)
         print(f"invoicewatch: 公表データを読みました(登録番号 {n['numbers']}件・記録 {n['records']}件・ファイル {len(files)}つ)", file=sys.stderr)
         res = check_partners(partners, records, on=a.date)
+        max_age = a.max_age if a.max_age is not None else (7 if a.state else 0)
+        res["freshness"] = freshness(records, on=res["on"], max_age=max_age, names=[Path(f).name for f in files])
+        if res["freshness"]["stale"]:
+            f = res["freshness"]
+            print(f"invoicewatch: 公表データが古いままです(一番新しい更新 {f['data_as_of']}・{f['age_days']}日前)。"
+                  "差分の取得が止まっていないか確かめてください", file=sys.stderr)
         if a.prev:
             res["changes"] = diff_results(json.loads(Path(a.prev).read_text(encoding="utf-8")), res)
         elif a.state:
@@ -75,6 +85,8 @@ def main(argv=None):
     if a.state:
         _write_state(Path(a.state), text)
     print(format_text(res) if a.text else text, end="" if a.text else "\n")
+    if res["freshness"]["stale"]:
+        return 2  # 見張りが止まっている恐れ。「変化なし」の 0 と分けて知らせる
     if a.state and not res.get("first_run"):
         return 1 if res["changes"] else 0
     return 1 if res["alerts"] else 0
@@ -128,6 +140,8 @@ def demo(out=None):
     day1 = check_partners(partners, full, on="2026-11-10")
     day2 = check_partners(partners, merge_records(full, diff), on="2026-11-12")
     day2["changes"] = diff_results(day1, day2)
+    day2["freshness"] = freshness(merge_records(full, diff), on="2026-11-12", max_age=7,
+                                  names=["公表データ_全件_20261110.csv", "公表データ_差分_20261112.csv"])
     day2["attribution"] = ATTRIBUTION_DOWNLOAD
     print("見本(架空の取引先・架空の番号)で、11/10 に記録 → 11/12 にもう一度動かした結果です。\n"
           "ふだんは: python -m invoicewatch 取引先.csv 公表データ.zip --state 見張り.json --text\n", file=out)
