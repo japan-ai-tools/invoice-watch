@@ -22,6 +22,13 @@ def format_text(res):
     if n_ind:
         head += f"(うち個人事業者 {n_ind}件)"
     out = [head]
+    f = res.get("freshness") or {}
+    if f.get("stale"):
+        out.append("")
+        out.append(f"■ 公表データが古いままです: 一番新しい更新 {f['data_as_of']}({f['age_days']}日前・目安 {f['max_age']}日)")
+        out.append("  差分の取得が止まっていると、取消・失効が起きても「変化なし」と出ます。公表データ(差分)を取り直してください")
+    elif f.get("data_as_of"):
+        out.append(f"(公表データの一番新しい更新: {f['data_as_of']})")
     if res.get("skipped"):
         out.append(f"(上限のため {res['skipped']}件は確かめていません)")
     if res.get("first_run"):
