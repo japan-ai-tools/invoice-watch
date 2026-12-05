@@ -1,4 +1,4 @@
-# 取引先インボイス見張り(invoice-watch) 0.3.0
+# 取引先インボイス見張り(invoice-watch) 0.3.1
 
 **Japan qualified invoice registration number (T-number) monitor**: finds business partners whose registration was cancelled or expired, using the public data of Japan's National Tax Agency. Offline, Python standard library only. English summary below.
 
@@ -25,7 +25,7 @@ python -m invoicewatch --demo
 ```
 ■ 前回から変わった取引先: 2件
   - 株式会社見本工業 T9111111111111: 公表の名称 「株式会社見本工業」 → 「株式会社見本テック」
-  - 佐藤見本(電気工事)(個人事業者) T3000000000002: 登録中 → 取消
+  - 佐藤見本(電気工事)(個人事業者) T3000000000002: 登録中 → 取消(2026-11-11 から。この日以後の取引の請求書を確かめてください)
 ```
 見本のファイルは `examples/demo/`(取引先.csv と、国税庁のダウンロードと同じ形の CSV)。
 
@@ -34,11 +34,22 @@ python -m invoicewatch --demo
 2. 国税庁の公表サイトから公表データ(全件の ZIP。毎日の差分は下の `nta_download` で取れます)を取る
 3. 毎日これを動かす:
 ```
-python -m invoicewatch 取引先.csv 公表データ/*.zip --state 見張り.json --text
+python -m invoicewatch 取引先.csv 公表データ --state 見張り.json --text
 ```
-`--state` のファイルに前回の結果を残し、次の回は**あなたの一覧のうち変わった取引先だけ**を先頭に出します。変わった日は終了コード 1、変わらない日は 0 なので、定期実行の知らせが毎日鳴りません。読めないファイルの日は 2 で止まり、前回の記録は書き換えません。
+`公表データ` はフォルダのままで渡せます(中の .zip・.csv・.json を全部読みます。全件の ZIP と毎日の差分を同じフォルダに置くだけ)。`--state` のファイルに前回の結果を残し、次の回は**あなたの一覧のうち変わった取引先だけ**を先頭に出します。変わった日は終了コード 1、変わらない日は 0 なので、定期実行の知らせが毎日鳴りません。読めないファイルの日は 2 で止まり、前回の記録は書き換えません。
 - **個人事業者(一人親方・フリーランス)の取引先も見ます**。公表データの人格区分で個人と分かった取引先には、法人番号用の検査の注意を出さず、報告に「(個人事業者)」と付けます(個人事業者の氏名はダウンロードデータで空なので、名称は目で確かめてください)
 - **通信しません**。照らすのは手元のファイルだけで、取引先の一覧はどこにも送りません
+
+### 変わった取引先だけを CSV で受け取る(0.3.1)
+```
+python -m invoicewatch 取引先.csv 公表データ --state 見張り.json --changes-csv 変わった取引先.csv
+```
+`変わった取引先.csv` には**前回から変わった取引先だけ**が入ります(名前・登録番号・個人/法人・変わったこと・前回・今回・取消/失効の日・確かめること)。変わらない日は見出しだけ。Excel でそのまま開け、メールに添える・共有フォルダに置くのに使えます。取消・失効になった取引先には、その日付と「この日以後の取引の請求書を確かめる」を付けます。
+
+Windows で毎朝8時に動かす例(タスク スケジューラ。このリポジトリのフォルダ `C:\invoice-watch` に 取引先.csv と 公表データ フォルダを置いた場合):
+```
+schtasks /create /tn "invoice-watch" /sc daily /st 08:00 /tr "cmd /c cd /d C:\invoice-watch && python -m invoicewatch.nta_download 公表データ && python -m invoicewatch 取引先.csv 公表データ --state 見張り.json --changes-csv 変わった取引先.csv"
+```
 
 ## 使い方(細かい指定)
 ```
