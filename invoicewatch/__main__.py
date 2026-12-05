@@ -1,10 +1,12 @@
 """python -m invoicewatch 取引先.csv 公表データ [公表データ ...] [--source download|api] [--prev 前回.json | --state 見張り.json]
-                        [--date 2026-11-11] [--out 今回.json] [--text]
+                        [--date 2026-11-11] [--out 今回.json] [--text] [--changes-csv 変わった取引先.csv]
 python -m invoicewatch --demo   # 見本のデータで「前回から変わった取引先だけ」が出る所を見る(何も用意しなくてよい)
 
 --state を付けると、前回の結果をそのファイルから読み、今回の結果を同じファイルに書く(毎日の見張りがコマンド1つ)。
 
 公表データは古い順にいくつでも渡せる(例: 全件の ZIP → 差分の ZIP を日付順)。後のものが前のものに重なる。
+フォルダを渡すと、その中の .zip・.csv・.json を全部読む(Windows のコマンドプロンプトは * を広げないので、毎日の見張りはフォルダで渡すと楽)。
+
 
 終了コード: 0 = 要確認なし / 1 = 要確認あり(知らせる) / 2 = 動かせなかった(ファイルが無い・読めない・形が違う)。
 --state のときの 1 は「前回から変わった取引先がある」(初回は要確認があるか)。変わらない日は 0 なので、知らせが毎日鳴らない。
@@ -19,14 +21,14 @@ from pathlib import Path
 
 from .report import format_text
 
-from .watch import (ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD, check_partners, count_records, decode_text, diff_results,
+from .watch import (ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD, changes_to_csv, check_partners, count_records, decode_text, diff_results,
                     load_partners_csv, load_public_records, merge_records)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="invoicewatch", description="取引先の登録番号を国税庁の公表データと照らす(通信しない)")
     ap.add_argument("partners", nargs="?")
-    ap.add_argument("records", nargs="*", help="公表データ(ダウンロードの ZIP・CSV、Web-API の JSON)。古い順")
+    ap.add_argument("records", nargs="*", help="公表データ(ダウンロードの ZIP・CSV、Web-API の JSON)か、それを置いたフォルダ。古い順")
     ap.add_argument("--source", choices=("download", "api"), default="download",
                     help="公表データの出どころ(取得元の表示が変わる)。既定は download(公表サイトのダウンロード)")
     ap.add_argument("--prev", help="前回の結果(JSON)。変わった取引先だけを changes に出す")
@@ -34,6 +36,7 @@ def main(argv=None):
     ap.add_argument("--date")
     ap.add_argument("--out")
     ap.add_argument("--text", action="store_true", help="JSON ではなく、人が読む日本語の報告を出す")
+    ap.add_argument("--changes-csv", help="前回から変わった取引先だけを CSV(Excel で開ける)に書く。--prev か --state と一緒に使う")
     ap.add_argument("--demo", action="store_true", help="見本のデータ(examples/demo/)で2日分を動かして見せる")
     a = ap.parse_args(argv)
     if a.demo:
@@ -42,11 +45,14 @@ def main(argv=None):
         ap.error("取引先の CSV と公表データを渡してください(まず試すなら python -m invoicewatch --demo)")
     if a.prev and a.state:
         ap.error("--prev と --state は どちらか1つにしてください")
+    if a.changes_csv and not (a.prev or a.state):
+        ap.error("--changes-csv は --prev か --state と一緒に使ってください(前回と比べないと「変わった」が分かりません)")
     try:
         partners = load_partners_csv(decode_text(Path(a.partners).read_bytes()))
-        records = merge_records(*(load_public_records(Path(f).read_bytes()) for f in a.records))
+        files = expand_records(a.records)
+        records = merge_records(*(load_public_records(Path(f).read_bytes()) for f in files))
         n = count_records(records)
-        print(f"invoicewatch: 公表データを読みました(登録番号 {n['numbers']}件・記録 {n['records']}件・ファイル {len(a.records)}つ)", file=sys.stderr)
+        print(f"invoicewatch: 公表データを読みました(登録番号 {n['numbers']}件・記録 {n['records']}件・ファイル {len(files)}つ)", file=sys.stderr)
         res = check_partners(partners, records, on=a.date)
         if a.prev:
             res["changes"] = diff_results(json.loads(Path(a.prev).read_text(encoding="utf-8")), res)
@@ -63,12 +69,40 @@ def main(argv=None):
     text = json.dumps(res, ensure_ascii=False, indent=2)
     if a.out:
         Path(a.out).write_text(text, encoding="utf-8")
+    if a.changes_csv:
+        # 初回(前回の記録が無い日)は見出しだけ。Excel で文字化けしないよう BOM をつける
+        Path(a.changes_csv).write_text(changes_to_csv(res, res["attribution"]), encoding="utf-8-sig", newline="")
     if a.state:
         _write_state(Path(a.state), text)
     print(format_text(res) if a.text else text, end="" if a.text else "\n")
     if a.state and not res.get("first_run"):
         return 1 if res["changes"] else 0
     return 1 if res["alerts"] else 0
+
+
+RECORD_SUFFIXES = (".zip", ".csv", ".json")
+
+
+def expand_records(args):
+    """公表データの指定を、読むファイルの並びにする。フォルダはその中の .zip・.csv・.json(名前順)、
+    * や ? を含む指定はそれに合うファイル(名前順。Windows のコマンドプロンプトは * を広げないため)。
+    重ねる順は判定に影響しない(同じ番号の記録は最新履歴・更新年月日で選ぶ)。何も見つからなければ止める"""
+    out = []
+    for a in args:
+        p = Path(a)
+        if p.is_dir():
+            got = sorted(f for f in p.iterdir() if f.is_file() and f.suffix.lower() in RECORD_SUFFIXES)
+            if not got:
+                raise ValueError(f"フォルダ {a} に公表データ(.zip・.csv・.json)がありません")
+            out.extend(str(f) for f in got)
+        elif ("*" in a or "?" in a) and not p.exists():
+            got = sorted(str(f) for f in p.parent.glob(p.name) if f.is_file())
+            if not got:
+                raise ValueError(f"{a} に合う公表データのファイルがありません")
+            out.extend(got)
+        else:
+            out.append(a)
+    return out
 
 
 def _write_state(path, text):
