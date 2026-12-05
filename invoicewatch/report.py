@@ -1,7 +1,7 @@
 """結果を人が読む文にする(--text・--demo)。前回から変わった取引先を一番上に出す。"""
 
 _CHANGE = {
-    "status": lambda c: f"{c.get('before')} → {c.get('now')}",
+    "status": lambda c: f"{c.get('before')} → {c.get('now')}" + (f"({c['since']} から。この日以後の取引の請求書を確かめてください)" if c.get("since") else ""),
     "name": lambda c: f"公表の名称 「{c.get('before')}」 → 「{c.get('now')}」",
     "new": lambda c: f"一覧に追加(今は {c.get('now')})",
     "removed": lambda c: f"一覧から外れた(前回は {c.get('before')})",
