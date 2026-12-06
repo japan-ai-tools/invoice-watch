@@ -134,7 +134,8 @@
   $("runBtn").addEventListener("click", function () {
     $("msg").textContent = "";
     try {
-      var partners = IW.loadPartnersCsv($("partnersText").value);
+      var pinfo = IW.readPartnersCsv($("partnersText").value);
+      var partners = pinfo.partners;
       if (!partners.length) throw new Error("取引先の一覧が空です(1行目は見出し: 名前,登録番号,取引日)");
       if (!$("recordsText").value.trim()) throw new Error("国税庁の公表データを入れてください");
       var records = (fileRecords && $("recordsText").value === fileNote) ? fileRecords : IW.loadPublicRecords($("recordsText").value);
@@ -142,6 +143,7 @@
       var changes = prev ? IW.diffResults(prev, res) : null;
       last = res; store(res); refreshStoreButtons();
       render(res, changes);
+      $("msg").textContent = IW.describeColumns(pinfo);  // 会計ソフトの書き出しなど、決まった見出しでない時だけ「どの列を使ったか」を出す
     } catch (e) { $("msg").textContent = e.message || String(e); }
   });
 
