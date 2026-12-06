@@ -1,6 +1,6 @@
 """python -m invoicewatch 取引先.csv 公表データ [公表データ ...] [--source download|api] [--prev 前回.json | --state 見張り.json]
                         [--date 2026-11-11] [--out 今回.json] [--text] [--changes-csv 変わった取引先.csv]
-                        [--max-age 7]
+                        [--max-age 7] [--log 確認の記録.csv]
 python -m invoicewatch --demo   # 見本のデータで「前回から変わった取引先だけ」が出る所を見る(何も用意しなくてよい)
 
 --state を付けると、前回の結果をそのファイルから読み、今回の結果を同じファイルに書く(毎日の見張りがコマンド1つ)。
@@ -19,12 +19,13 @@ import json
 import os
 import sys
 import zipfile
+from datetime import datetime
 from pathlib import Path
 
 from .report import format_text
 
-from .watch import (ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD, changes_to_csv, check_partners, count_records, decode_text, diff_results, freshness,
-                    load_partners_csv, load_public_records, merge_records)
+from .watch import (ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD, changes_to_csv, check_log_header, check_partners, count_records, decode_text, diff_results,
+                    freshness, load_partners_csv, load_public_records, log_rows_csv, merge_records)
 from .watch import describe_columns, read_partners_csv
 
 
@@ -42,6 +43,7 @@ def main(argv=None):
     ap.add_argument("--changes-csv", help="前回から変わった取引先だけを CSV(Excel で開ける)に書く。--prev か --state と一緒に使う")
     ap.add_argument("--max-age", type=int, default=None,
                     help="公表データの一番新しい更新日が、判定の日より この日数より古いと知らせる(--state の既定は 7・0 で止める)")
+    ap.add_argument("--log", help="確認の記録(CSV)。毎回、取引先ごとに いつ・どの時点の公表データで・どう判定したかを書き足す(消さない)")
     ap.add_argument("--demo", action="store_true", help="見本のデータ(examples/demo/)で2日分を動かして見せる")
     a = ap.parse_args(argv)
     if a.demo:
@@ -53,6 +55,12 @@ def main(argv=None):
     if a.changes_csv and not (a.prev or a.state):
         ap.error("--changes-csv は --prev か --state と一緒に使ってください(前回と比べないと「変わった」が分かりません)")
     try:
+        log_data = None
+        if a.log:
+            # 書き足す前に確かめる(別のファイル・Excel で保存し直した記録なら、何も書かずに止まる)
+            lp = Path(a.log)
+            log_data = lp.read_bytes() if lp.exists() else b""
+            check_log_header(log_data)
         pinfo = read_partners_csv(decode_text(Path(a.partners).read_bytes()))
         partners = pinfo["partners"]
         if describe_columns(pinfo):
@@ -88,6 +96,8 @@ def main(argv=None):
         Path(a.changes_csv).write_text(changes_to_csv(res, res["attribution"]), encoding="utf-8-sig", newline="")
     if a.state:
         _write_state(Path(a.state), text)
+    if a.log:
+        _append_log(Path(a.log), log_data, res, a.source)
     print(format_text(res) if a.text else text, end="" if a.text else "\n")
     if res["freshness"]["stale"]:
         return 2  # 見張りが止まっている恐れ。「変化なし」の 0 と分けて知らせる
@@ -128,7 +138,18 @@ def _write_state(path, text):
     os.replace(tmp, path)
 
 
-DEMO_DIR = Path(__file__).resolve().parent.parent / "examples" / "demo"
+def _append_log(path, old, res, source, now=None):
+    """確認の記録に書き足す。新しいファイルは BOM と見出しから(Excel で開ける)。今までの行は消さない"""
+    stamp = (now or datetime.now()).isoformat(timespec="seconds")
+    new = check_log_header(old)
+    rows = log_rows_csv(res, stamp, source=source, header=new)
+    with open(path, "a", encoding="utf-8-sig" if new else "utf-8", newline="") as f:
+        if old and not old.endswith(b"\n"):
+            f.write("\r\n")  # 最後の行に改行が無いファイルでも、行がくっつかないように
+        f.write(rows)
+
+
+DEMO_DIR =Path(__file__).resolve().parent.parent / "examples" / "demo"
 
 
 def demo(out=None):
