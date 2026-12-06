@@ -314,26 +314,100 @@ def _choose(records, day, by_date):
     return _pick(records)
 
 
-def load_partners_csv(text):
-    """取引先の一覧(CSV)。見出しは「名前/取引先名/name」「登録番号/registration_number」「取引日/date」(取引日は任意)。"""
+# 取引先の一覧の見出し(0.3.4)。まず決まった名前の列を探し、無ければ会計ソフトや Excel の書き出しによくある言葉を含む列を使う
+_P_EXACT = {"name": ("名前", "取引先名", "取引先", "name"),
+            "number": ("登録番号", "registration_number", "number", "T番号"),
+            "date": ("取引日", "date")}
+_P_WORDS = {"name": ("正式名称", "取引先名", "得意先名", "仕入先名", "支払先名", "会社名", "事業者名", "名称", "氏名", "屋号",
+                     "取引先", "得意先", "仕入先", "支払先", "名前"),
+            "number": ("登録番号", "インボイス", "適格", "T番号"),
+            "date": ("取引日", "取引年月日")}
+# 言葉を含んでいても、その役の列ではないもの(読み仮名・担当者・登録の有無や日付 など)
+_P_SKIP = {"name": ("カナ", "かな", "フリガナ", "ふりがな", "ヨミ", "よみ", "読み", "担当", "部署", "略称", "コード", "番号", "住所",
+                    "メール", "電話", "日"),
+           "number": ("日", "有無", "状態", "区分", "確認", "名", "法人番号"),
+           "date": ()}
+_HEADER_SCAN = 10  # 表題の行が上にある書き出しのため、見出しの行を探す行数
+
+
+def _partner_columns(heads):
+    """見出しの並びから、名前・登録番号・取引日の列の位置を決める。見つからない役は入れない。"""
+    heads = [unicodedata.normalize("NFKC", (h or "")).strip().lstrip("\ufeff") for h in heads]
+    cols, used = {}, set()
+    for role in ("number", "name", "date"):
+        idx = next((heads.index(k) for k in _P_EXACT[role] if k in heads and heads.index(k) not in used), None)
+        if idx is None:
+            for w in _P_WORDS[role]:
+                idx = next((i for i, h in enumerate(heads) if i not in used and w in h
+                            and not any(x in h for x in _P_SKIP[role])), None)
+                if idx is not None:
+                    break
+        if idx is not None:
+            cols[role] = idx
+            used.add(idx)
+    return cols, heads
+
+
+def read_partners_csv(text):
+    """取引先の一覧(CSV)を読み、{"partners": [...], "columns": {役: 見出し}, "header_line": 見出しの行} を返す。
+    見出しは「名前/取引先名/name」「登録番号/registration_number」「取引日/date」(取引日は任意)。
+    会計ソフトの書き出し(「得意先名」「インボイス登録番号」「適格請求書発行事業者登録番号」など)と、
+    上に表題の行がある Excel の CSV も読む。名前の列も登録番号の列も無いときは ValueError。"""
     if isinstance(text, (bytes, bytearray)):
-        text = text.decode("utf-8-sig")
-    reader = csv.DictReader(io.StringIO(text.lstrip("﻿")))
-    name_k = ("名前", "取引先名", "取引先", "name")
-    num_k = ("登録番号", "registration_number", "number", "T番号")
-    day_k = ("取引日", "date")
+        text = decode_text(text)
+    rows = list(csv.reader(io.StringIO(text.lstrip("\ufeff"))))
+    filled = [i for i, r in enumerate(rows) if any((v or "").strip() for v in r)]  # 空の行は数えない(画面の版と同じ)
+    hi, cols, heads = None, {}, []
+    for i in filled[:_HEADER_SCAN]:
+        c, h = _partner_columns(rows[i])
+        if "number" in c:
+            hi, cols, heads = i, c, h
+            break
+    if hi is None:
+        if not filled:
+            return {"partners": [], "columns": {}, "header_line": None}
+        first = filled[0]
+        cols, heads = _partner_columns(rows[first])
+        if "name" not in cols:
+            shown = "、".join(h for h in heads if h) or "(空)"
+            raise ValueError(f"取引先の CSV に名前と登録番号の列が見つかりません(見出し: {shown})。"
+                             "1行目を「名前,登録番号,取引日」にするか、列の名前に「登録番号」を含めてください")
+        hi = first
     out = []
-    for row in reader:
-        extra = row.pop(None, None)  # 見出しより列が多い行(名前に引用符なしのカンマ など)
-        row = {(k or "").strip(): (v or "").strip() for k, v in row.items() if isinstance(v, (str, type(None)))}
-        nm, no, dy = _get(row, name_k), _get(row, num_k), _get(row, day_k)
+    reader = csv.reader(io.StringIO(text.lstrip("\ufeff")))
+    for n, r in enumerate(reader):
+        if n <= hi:
+            continue
+        v = {role: (r[i].strip() if i < len(r) else "") for role, i in cols.items()}
+        nm, no, dy = v.get("name", ""), v.get("number", ""), v.get("date", "")
         if not (nm or no):
             continue
         p = {"name": nm, "registration_number": no, "date": dy}
-        if extra:
+        if any((x or "").strip() for x in r[len(heads):]):
             p["notes"] = [f"{reader.line_num}行目は見出しより列が多いので、余った列は使っていません(名前にカンマがあるなら \"\" で囲んでください)"]
         out.append(p)
-    return out
+    return {"partners": out, "columns": {role: heads[i] for role, i in cols.items()}, "header_line": hi + 1}
+
+
+_ROLE_JA = {"name": "名前", "number": "登録番号", "date": "取引日"}
+
+
+def describe_columns(info):
+    """read_partners_csv の結果から「どの列を使ったか」を1行に。決まった見出し(名前・登録番号・取引日)が1行目なら空。"""
+    cols = info.get("columns") or {}
+    std = all(cols.get(r) == _ROLE_JA[r] for r in cols) and info.get("header_line") in (1, None)
+    if std:
+        return ""
+    used = "・".join(f"{_ROLE_JA[r]}={cols[r]}" for r in ("name", "number", "date") if r in cols)
+    s = f"取引先の CSV は {info.get('header_line')}行目を見出しとして、{used} の列を使いました"
+    if "number" not in cols:
+        s += "(登録番号の列が無いので、全部の取引先が「番号の形が正しくない」になります)"
+    return s
+
+
+def load_partners_csv(text):
+    """取引先の一覧(CSV)。read_partners_csv の取引先の並びだけを返す。"""
+    return read_partners_csv(text)["partners"]
 
 
 def check_partners(partners, records, on=None, limit=None):
