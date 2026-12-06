@@ -505,9 +505,27 @@ def diff_results(prev, cur):
         return {(r.get("number") or r.get("input"), r.get("name")) + ((r.get("date") or "",) if use_date else ()): r
                 for r in rows}
     a, b = index(old_rows), index(rows_of(cur))
+
+    # 鍵が合わなかった行どうしで、登録番号が同じで名前の書き方だけが違う(「(株)見本」→「株式会社見本」)か、
+    # 取引日だけが動いた(会計ソフトの書き出しの「取引年月日」は最後の取引の日で毎月変わる)行は、同じ取引先として比べる。
+    # そうしないと、何も変わっていない取引先が「一覧から外れた」「一覧に追加」の2行で毎回届いてしまう(0.3.5)
+    def same_partner(r):
+        return (r.get("number"), _norm_name(r.get("name"))) if r.get("number") else None
+    spare = {}
+    for k in sorted((k for k in a if k not in b), key=lambda k: str(a[k].get("date") or "")):
+        sp = same_partner(a[k])
+        if sp:
+            spare.setdefault(sp, []).append(k)
+    paired = {}
+    for k in sorted((k for k in b if k not in a), key=lambda k: str(b[k].get("date") or "")):
+        sp = same_partner(b[k])
+        if sp and spare.get(sp):
+            paired[k] = spare[sp].pop(0)
+    used = set(paired.values())
+
     changes = []
     for k, r in b.items():
-        o = a.get(k)
+        o = a.get(k) or (a[paired[k]] if k in paired else None)
         if o is None:
             changes.append({"kind": "new", "name": r["name"], "number": r["number"], "now": r["status_ja"]})
             continue
@@ -525,7 +543,7 @@ def diff_results(prev, cur):
             changes.append({"kind": "name", "name": r["name"], "number": r["number"],
                             "before": o.get("public_name"), "now": r.get("public_name")})
     for k, o in a.items():
-        if k not in b:
+        if k not in b and k not in used:
             changes.append({"kind": "removed", "name": o.get("name"), "number": o.get("number"),
                             "before": STATUS_JA.get(o.get("status"), o.get("status"))})
     return changes
