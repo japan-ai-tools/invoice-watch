@@ -479,8 +479,21 @@
       return m;
     }
     var a = index(oldRows), b = index(rowsOf(cur)), changes = [];
+    // 鍵が合わなかった行どうしで、登録番号が同じで名前の書き方だけ違う・取引日だけ動いた行は同じ取引先として比べる
+    // (Python の diff_results と同じ。会計ソフトの「取引年月日」が毎月変わっても「外れた」「追加」と届かない。0.3.5)
+    function samePartner(r) { return r.number ? r.number + "\u0000" + normName(r.name) : null; }
+    function byDate(m) { return function (x, y) { var p = String(m[x].date || ""), q = String(m[y].date || ""); return p < q ? -1 : (p > q ? 1 : 0); }; }
+    var spare = {}, paired = {}, used = {};
+    Object.keys(a).filter(function (k) { return !b[k]; }).sort(byDate(a)).forEach(function (k) {
+      var sp = samePartner(a[k]);
+      if (sp) (spare[sp] = spare[sp] || []).push(k);
+    });
+    Object.keys(b).filter(function (k) { return !a[k]; }).sort(byDate(b)).forEach(function (k) {
+      var sp = samePartner(b[k]);
+      if (sp && spare[sp] && spare[sp].length) { paired[k] = spare[sp].shift(); used[paired[k]] = true; }
+    });
     Object.keys(b).forEach(function (k) {
-      var r = b[k], o = a[k];
+      var r = b[k], o = a[k] || (paired[k] ? a[paired[k]] : null);
       if (!o) { changes.push({ kind: "new", name: r.name, number: r.number, now: r.status_ja }); return; }
       if (o.status !== r.status) {
         var c = { kind: "status", name: r.name, number: r.number, before: STATUS_JA[o.status] || o.status, now: r.status_ja };
@@ -493,7 +506,7 @@
       if (o.public_name && r.public_name && o.public_name !== r.public_name) changes.push({ kind: "name", name: r.name, number: r.number, before: o.public_name, now: r.public_name });
     });
     Object.keys(a).forEach(function (k) {
-      if (!b[k]) { var o = a[k]; changes.push({ kind: "removed", name: o.name, number: o.number, before: STATUS_JA[o.status] || o.status }); }
+      if (!b[k] && !used[k]) { var o = a[k]; changes.push({ kind: "removed", name: o.name, number: o.number, before: STATUS_JA[o.status] || o.status }); }
     });
     return changes;
   }
