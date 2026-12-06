@@ -8,8 +8,9 @@
 - Try in 30 seconds, nothing to prepare: `python -m invoicewatch --demo` (fictional partners incl. 2 sole proprietors; shows only the partners that changed between two days)
 - Daily watch in one command: `python -m invoicewatch partners.csv records_folder --state state.json --text` (keeps the last result in state.json; exit 1 only when a partner changed since last run, 2 when it could not run and the state is left untouched, or when the newest NTA data is older than `--max-age` days (default 7) so a stalled download is not reported as "no changes")
 - Changed partners only, as an Excel-ready CSV: add `--changes-csv changed.csv` (with `--state` or `--prev`). A partner that became cancelled/expired carries that date (`since`), so invoices on or after it can be checked. Records can be passed as a folder (all .zip/.csv/.json inside)
+- Partner lists exported from accounting or sales software can be passed as they are (0.3.4): headers such as `得意先名` / `正式名称` (name), `インボイス登録番号` / `適格請求書発行事業者登録番号` (number) and `取引年月日` (date) are recognised, title rows above the header are skipped (header searched in the first 10 rows), and the columns used are reported. With no name or number column the run stops with exit 2 instead of checking 0 partners. API: `read_partners_csv(text)` returns partners, the columns used and the header line
 - [README](README.md): install-free usage, CLI exit codes (0 = nothing to check, 1 = needs attention, 2 = could not run), CSV headers
-- [Python API](invoicewatch/watch.py): `load_partners_csv`, `load_public_records`, `check_partners(partners, records, on="YYYY-MM-DD")`, `diff_results(prev, res)`
+- [Python API](invoicewatch/watch.py): `load_partners_csv`, `read_partners_csv`, `load_public_records`, `check_partners(partners, records, on="YYYY-MM-DD")`, `diff_results(prev, res)`
 - [Daily diff download](invoicewatch/nta_download.py): fetches only the NTA "公表情報ダウンロード" diff page and ZIP files (no scraping of the search screen, which the site terms prohibit)
 - [Browser version](web/index.html): same rules as the Python version, runs on the device (`connect-src 'none'`), free tier checks the first 10 partners
 
