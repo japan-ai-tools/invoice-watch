@@ -128,6 +128,11 @@
 
   // CSV(RFC 4180 の引用符つきも)を行の配列に
   function parseCsv(text) {
+    return parseCsvRaw(text).filter(function (r) { return !(r.length === 1 && r[0].trim() === ""); });
+  }
+
+  // 空の行も残す(行の番号を数えるため)
+  function parseCsvRaw(text) {
     text = String(text).replace(/^﻿/, "");
     var rows = [], row = [], f = "", q = false;
     for (var i = 0; i < text.length; i++) {
@@ -143,7 +148,7 @@
       } else f += c;
     }
     if (f !== "" || row.length) { row.push(f); rows.push(row); }
-    return rows.filter(function (r) { return !(r.length === 1 && r[0].trim() === ""); });
+    return rows;
   }
 
   function csvDicts(text) {
@@ -325,19 +330,84 @@
     return pick(records);
   }
 
-  function loadPartnersCsv(text) {
-    var c = csvDicts(text);
-    var nameK = ["名前", "取引先名", "取引先", "name"], numK = ["登録番号", "registration_number", "number", "T番号"], dayK = ["取引日", "date"];
-    var out = [];
-    c.items.forEach(function (row) {
-      var nm = get(row, nameK), no = get(row, numK), dy = get(row, dayK);
+  // 取引先の一覧の見出し(0.3.4・Python の read_partners_csv と同じ決まり)。決まった名前の列が無ければ、
+  // 会計ソフトや Excel の書き出しによくある言葉(得意先名・インボイス登録番号 など)を含む列を使う
+  var P_EXACT = { name: ["名前", "取引先名", "取引先", "name"], number: ["登録番号", "registration_number", "number", "T番号"], date: ["取引日", "date"] };
+  var P_WORDS = { name: ["正式名称", "取引先名", "得意先名", "仕入先名", "支払先名", "会社名", "事業者名", "名称", "氏名", "屋号",
+    "取引先", "得意先", "仕入先", "支払先", "名前"], number: ["登録番号", "インボイス", "適格", "T番号"], date: ["取引日", "取引年月日"] };
+  var P_SKIP = { name: ["カナ", "かな", "フリガナ", "ふりがな", "ヨミ", "よみ", "読み", "担当", "部署", "略称", "コード", "番号", "住所",
+    "メール", "電話", "日"], number: ["日", "有無", "状態", "区分", "確認", "名", "法人番号"], date: [] };
+  var HEADER_SCAN = 10;
+
+  function partnerColumns(row) {
+    var heads = row.map(function (h) { return String(h || "").normalize("NFKC").trim().replace(/^\ufeff/, ""); });
+    var cols = {}, used = {};
+    ["number", "name", "date"].forEach(function (role) {
+      var idx = -1;
+      P_EXACT[role].some(function (k) { var j = heads.indexOf(k); if (j >= 0 && !used[j]) { idx = j; return true; } return false; });
+      if (idx < 0) {
+        P_WORDS[role].some(function (w) {
+          for (var i = 0; i < heads.length; i++) {
+            var h = heads[i];
+            if (!used[i] && h.indexOf(w) >= 0 && !P_SKIP[role].some(function (x) { return h.indexOf(x) >= 0; })) { idx = i; return true; }
+          }
+          return false;
+        });
+      }
+      if (idx >= 0) { cols[role] = idx; used[idx] = true; }
+    });
+    return { cols: cols, heads: heads };
+  }
+
+  function readPartnersCsv(text) {
+    var rows = parseCsvRaw(text);
+    var filled = [];
+    rows.forEach(function (r, i) { if (r.some(function (v) { return String(v).trim() !== ""; })) filled.push(i); });
+    if (!filled.length) return { partners: [], columns: {}, header_line: null };
+    var hi = -1, pc = null;
+    for (var j = 0; j < Math.min(filled.length, HEADER_SCAN); j++) {
+      var c = partnerColumns(rows[filled[j]]);
+      if (c.cols.number !== undefined) { hi = filled[j]; pc = c; break; }
+    }
+    if (hi < 0) {
+      hi = filled[0];
+      pc = partnerColumns(rows[hi]);
+      if (pc.cols.name === undefined) {
+        var shown = pc.heads.filter(function (h) { return h; }).join("、") || "(空)";
+        throw new Error("取引先の CSV に名前と登録番号の列が見つかりません(見出し: " + shown + ")。" +
+          "1行目を「名前,登録番号,取引日」にするか、列の名前に「登録番号」を含めてください");
+      }
+    }
+    var cols = pc.cols, out = [];
+    rows.forEach(function (r, n) {
+      if (n <= hi) return;
+      var v = {};
+      Object.keys(cols).forEach(function (role) { v[role] = String(r[cols[role]] || "").trim(); });
+      var nm = v.name || "", no = v.number || "", dy = v.date || "";
       if (!(nm || no)) return;
       var p = { name: nm, registration_number: no, date: dy };
-      if (row.__extraLine) p.notes = [row.__extraLine + "行目は見出しより列が多いので、余った列は使っていません(名前にカンマがあるなら \"\" で囲んでください)"];
+      var extra = r.slice(pc.heads.length).some(function (x) { return String(x).trim() !== ""; });
+      if (extra) p.notes = [(n + 1) + "行目は見出しより列が多いので、余った列は使っていません(名前にカンマがあるなら \"\" で囲んでください)"];
       out.push(p);
     });
-    return out;
+    var columns = {};
+    Object.keys(cols).forEach(function (role) { columns[role] = pc.heads[cols[role]]; });
+    return { partners: out, columns: columns, header_line: hi + 1 };
   }
+
+  var ROLE_JA = { name: "名前", number: "登録番号", date: "取引日" };
+  function describeColumns(info) {
+    var cols = info.columns || {};
+    var std = Object.keys(cols).every(function (r) { return cols[r] === ROLE_JA[r]; }) && (info.header_line === 1 || info.header_line === null);
+    if (std) return "";
+    var used = ["name", "number", "date"].filter(function (r) { return cols[r] !== undefined; })
+      .map(function (r) { return ROLE_JA[r] + "=" + cols[r]; }).join("・");
+    var s = "取引先の CSV は " + info.header_line + "行目を見出しとして、" + used + " の列を使いました";
+    if (cols.number === undefined) s += "(登録番号の列が無いので、全部の取引先が「番号の形が正しくない」になります)";
+    return s;
+  }
+
+  function loadPartnersCsv(text) { return readPartnersCsv(text).partners; }
 
   var KIND_JA = { "1": "個人", "2": "法人" };
 
@@ -451,7 +521,7 @@
 
   var api = { decodeBytes: decodeBytes, toDate: toDate, ATTRIBUTION_API: ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD: ATTRIBUTION_DOWNLOAD, FREE_LIMIT: FREE_LIMIT,
     STATUS_JA: STATUS_JA, normalizeRegno: normalizeRegno, loadPublicRecords: loadPublicRecords,
-    loadPartnersCsv: loadPartnersCsv, checkPartners: checkPartners, diffResults: diffResults,
+    loadPartnersCsv: loadPartnersCsv, readPartnersCsv: readPartnersCsv, describeColumns: describeColumns, checkPartners: checkPartners, diffResults: diffResults,
     resultsToCsv: resultsToCsv, parseCsv: parseCsv, mergeRecords: mergeRecords, countRecords: countRecords,
     readDownloadZip: readDownloadZip, loadPublicRecordsBytes: loadPublicRecordsBytes, DOWNLOAD_COLUMNS: DOWNLOAD_COLUMNS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
