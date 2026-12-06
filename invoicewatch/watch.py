@@ -586,3 +586,44 @@ def changes_to_csv(res, attribution=None):
     w.writerow([])
     w.writerow([_csv_cell(attribution or ATTRIBUTION_DOWNLOAD)])
     return buf.getvalue()
+
+
+# 確認の記録(0.3.6): 毎回の見張りで、どの取引先を・いつ・どの時点の公表データで確かめ・どう判定したかを書き足していく。
+# 後から「この取引先は○日に確かめて登録中だった」を説明する手がかりにする(法令で決まった帳簿の形ではない)
+LOG_CSV_HEAD = ["記録した日時", "判定の日", "公表データの一番新しい更新", "名前", "登録番号", "区分", "取引日", "判定", "要確認",
+                "判定に使った記録の更新年月日", "出典"]
+LOG_SOURCE_JA = {"download": "国税庁適格請求書発行事業者公表サイトの公表情報ダウンロードを加工",
+                 "api": "国税庁適格請求書発行事業者公表システムWeb-API機能で取得した情報を加工(国税庁が保証したものではない)"}
+
+
+def log_rows_csv(res, recorded_at, source="download", header=False):
+    """確認の記録に書き足す行(取引先ごとに1行)を CSV の文字にする。header=True なら見出しの行を先に付ける。
+    記録した日時(recorded_at)は呼び出す側が渡す(テストで同じ答えにするため)。数字や判定は結果からそのまま写し、作らない"""
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\r\n")
+    if header:
+        w.writerow(LOG_CSV_HEAD)
+    data_as_of = (res.get("freshness") or {}).get("data_as_of") or ""
+    src = LOG_SOURCE_JA.get(source, LOG_SOURCE_JA["download"])
+    for r in res.get("results", []):
+        w.writerow([_csv_cell(x) for x in (recorded_at, res.get("on"), data_as_of, r.get("name"), r.get("number") or r.get("input"),
+                                           r.get("kind", ""), r.get("date", ""), r.get("status_ja"), "要確認" if r.get("alert") else "",
+                                           r.get("update_date", ""), src)])
+    return buf.getvalue()
+
+
+def check_log_header(data):
+    """書き足す前に、既にある確認の記録が この道具の記録か確かめる。違えば ValueError(人の別のファイルを壊さない)。
+    data: ファイルの中身(bytes)。空なら True(見出しから書く)を、見出しが合えば False を返す"""
+    if not data.strip():
+        return True
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError("確認の記録が UTF-8 ではありません(Excel で保存し直すと文字の形が変わります)。"
+                         "書き足すと文字化けするので、--log に新しいファイル名を指定してください")
+    first = next(csv.reader(io.StringIO(text)), [])
+    if first != LOG_CSV_HEAD:
+        raise ValueError("--log のファイルは確認の記録ではないようです(1行目の見出しが違います)。"
+                         "上書き・書き足しはしないので、新しいファイル名を指定してください")
+    return False
