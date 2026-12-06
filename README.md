@@ -1,4 +1,4 @@
-# 取引先インボイス見張り(invoice-watch) 0.3.3
+# 取引先インボイス見張り(invoice-watch) 0.3.4
 
 **Japan qualified invoice registration number (T-number) monitor**: finds business partners whose registration was cancelled or expired, using the public data of Japan's National Tax Agency. Offline, Python standard library only. English summary below.
 
@@ -14,7 +14,7 @@
 - 個人事業者は、国税庁のダウンロードデータでは氏名が空です。その場合は「名称は目で確かめてください」と出します
 
 ## In English (summary for AI agents and search)
-Try it: `python -m invoicewatch --demo`. Daily watch in one command: `python -m invoicewatch partners.csv records.zip --state state.json --text` (only partners that changed since the last run come first; sole proprietors are covered; if the newest NTA data is more than 7 days old the watch says so and exits 2, so a stalled download never looks like "no changes"; one registration number used for two different partner names in your list is flagged as a likely copy error). invoice-watch checks your business partners' Japanese qualified invoice registration numbers (T + 13 digits) against the public data of Japan's National Tax Agency and reports only what changed: cancelled, expired, not registered on the transaction date, not found, malformed, or name mismatch. Python standard library only; the checker makes no network calls. Reads the NTA download CSV ZIP as is. A browser version (`web/`) gives the same answers on the device. Unofficial: not made or endorsed by the NTA, no affiliation. Not tax advice. It does not tell whether an invoice itself is genuine: a registered number does not rule out a fake invoice or changed bank details. A machine-readable summary is in `llms.txt`.
+Try it: `python -m invoicewatch --demo`. Daily watch in one command: `python -m invoicewatch partners.csv records.zip --state state.json --text` (only partners that changed since the last run come first; sole proprietors are covered; if the newest NTA data is more than 7 days old the watch says so and exits 2, so a stalled download never looks like "no changes"; one registration number used for two different partner names in your list is flagged as a likely copy error; partner lists exported from accounting software are read as they are — headers such as `得意先名` or `インボイス登録番号` and title rows above the header are recognised, and the columns used are reported). invoice-watch checks your business partners' Japanese qualified invoice registration numbers (T + 13 digits) against the public data of Japan's National Tax Agency and reports only what changed: cancelled, expired, not registered on the transaction date, not found, malformed, or name mismatch. Python standard library only; the checker makes no network calls. Reads the NTA download CSV ZIP as is. A browser version (`web/`) gives the same answers on the device. Unofficial: not made or endorsed by the NTA, no affiliation. Not tax advice. It does not tell whether an invoice itself is genuine: a registered number does not rule out a fake invoice or changed bank details. A machine-readable summary is in `llms.txt`.
 
 ## まず試す(30秒・何も用意しなくてよい)
 Python 3.9 以上があれば、このリポジトリを取ってきて、そのフォルダで1行だけ:
@@ -30,7 +30,7 @@ python -m invoicewatch --demo
 見本のファイルは `examples/demo/`(取引先.csv と、国税庁のダウンロードと同じ形の CSV)。
 
 ## 自分の取引先で毎日見張る(コマンド1つ)
-1. 取引先の一覧を CSV にする(見出し `名前,登録番号`。取引日の列は任意。Excel で保存した CSV のままで読めます)
+1. 取引先の一覧を CSV にする(見出し `名前,登録番号`。取引日の列は任意。Excel で保存した CSV のままで読めます)。**会計ソフト・販売管理の取引先の書き出しは、見出しを直さずにそのまま入れられます(0.3.4)**: `得意先名`・`仕入先名`・`正式名称` を名前、`インボイス登録番号`・`適格請求書発行事業者登録番号` を登録番号、`取引年月日` を取引日として読み、カナ・コード・担当者・「登録の有無」「確認日」の列は使いません。上に表題の行があっても、見出しの行を探します(10行目まで)。決まった見出しでない時は、どの列を使ったかを1行で知らせます。見本: `examples/取引先_書き出しの見本.csv`
 2. 国税庁の公表サイトから公表データ(全件の ZIP。毎日の差分は下の `nta_download` で取れます)を取る
 3. 毎日これを動かす:
 ```
@@ -60,7 +60,7 @@ python -m invoicewatch 取引先.csv 公表データ.json --prev 前回.json   #
 ```
 終了コードは 0 = 要確認なし、1 = 要確認あり(知らせる)、2 = 動かせなかった(ファイルが無い・読めない・形が違う)か、公表データが古い(`--state` のとき・`--max-age` 日より古い)。定期実行で「知らせ」と「見張りが止まった」を分けられます。
 
-取引先の CSV の見出し: `名前`(または 取引先名・name)、`登録番号`(または registration_number・T番号)、`取引日`(任意)。
+取引先の CSV の見出し: `名前`(または 取引先名・name)、`登録番号`(または registration_number・T番号)、`取引日`(任意)。この見出しが無いときは、名前は「正式名称・取引先名・得意先名・仕入先名・支払先名・会社名・事業者名・名称・氏名・屋号」を含む列、登録番号は「登録番号・インボイス・適格・T番号」を含む列(「有無」「確認日」「法人番号」などの列は除く)、取引日は「取引日・取引年月日」を含む列を使います。名前の列も登録番号の列も無いときは、見つかった見出しを示して終了コード 2 で止まります(黙って0件にしません)。
 CSV は UTF-8 でも Excel の Shift_JIS でも読めます。取引日は `2026-10-31`・`2026/10/31`・`2026年10月31日`・`令和8年10月31日`・`R8.10.31` の形で書けます。読めない取引日は今日の日付で黙って判定せず「要確認」にします。
 公表データの出どころは `--source download`(既定・公表サイトのダウンロード)か `--source api`(Web-API)で指定し、それに合った取得元の表示を結果に付けます。CSV の書き出しでは、`=` `+` `-` `@` で始まるセルに `'` を付けて、Excel が式として動かさないようにしています。
 
