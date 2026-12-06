@@ -25,6 +25,7 @@ from .report import format_text
 
 from .watch import (ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD, changes_to_csv, check_partners, count_records, decode_text, diff_results, freshness,
                     load_partners_csv, load_public_records, merge_records)
+from .watch import describe_columns, read_partners_csv
 
 
 def main(argv=None):
@@ -52,7 +53,10 @@ def main(argv=None):
     if a.changes_csv and not (a.prev or a.state):
         ap.error("--changes-csv は --prev か --state と一緒に使ってください(前回と比べないと「変わった」が分かりません)")
     try:
-        partners = load_partners_csv(decode_text(Path(a.partners).read_bytes()))
+        pinfo = read_partners_csv(decode_text(Path(a.partners).read_bytes()))
+        partners = pinfo["partners"]
+        if describe_columns(pinfo):
+            print("invoicewatch: " + describe_columns(pinfo), file=sys.stderr)
         files = expand_records(a.records)
         records = merge_records(*(load_public_records(Path(f).read_bytes()) for f in files))
         n = count_records(records)
