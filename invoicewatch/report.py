@@ -48,7 +48,19 @@ def format_text(res):
         out.append(f"  - {_who(r.get('name'), r.get('number') or r.get('input'), r.get('kind'))}: {r.get('status_ja')}")
         for n in r.get("notes", []):
             out.append(f"      {n}")
-    ok = len(rows) - len(alerts)
+    # 登録番号の欄が空の取引先(0.3.8)。誤りではないので要確認には入れず、別の欄で数と経過措置の割合だけ見せる
+    nonum = [r for r in rows if r.get("status") == "no_number" and not r.get("alert")]
+    if nonum:
+        out.append("")
+        out.append(f"■ 登録番号なし(登録のない相手として扱った): {len(nonum)}件")
+        for r in nonum:
+            rate = r.get("deduction_rate")
+            tail = ""
+            if rate is not None:
+                tail = f": 取引日 {r.get('date')} の経過措置 {rate}%" if rate else f": 取引日 {r.get('date')} は経過措置の後(控除できない)"
+            out.append(f"  - {r.get('name') or '(名前なし)'}{tail}")
+        out.append("  登録している相手なら、請求書の登録番号を一覧に入れると次回から見張ります")
+    ok = len(rows) - len(alerts) - len(nonum)
     out.append("")
     out.append(f"■ 問題なし: {ok}件")
     if res.get("attribution"):
