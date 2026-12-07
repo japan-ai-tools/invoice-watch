@@ -33,6 +33,7 @@ STATUS_JA = {
     "deleted": "公表データから削除",
     "bad_number": "登録番号の形の誤り",
     "no_date": "日付が無く判定できない",
+    "no_number": "登録番号なし(登録のない相手として扱う)",
 }
 KIND_JA = {"1": "個人", "2": "法人"}
 _CHECK_DIGIT_NOTE = "法人番号の検査用数字と合いません"
@@ -327,7 +328,34 @@ _P_SKIP = {"name": ("カナ", "かな", "フリガナ", "ふりがな", "ヨミ"
                     "メール", "電話", "日"),
            "number": ("日", "有無", "状態", "区分", "確認", "名", "法人番号"),
            "date": ()}
-_HEADER_SCAN = 10  # 表題の行が上にある書き出しのため、見出しの行を探す行数
+_HEADER_SCAN = 10
+
+# 経過措置(0.3.7): 登録のない相手(免税事業者など)からの仕入れの控除の割合。割合は課税仕入れの時期(商品は引渡しの日・
+# 役務は全部が完了した日)で決まり、請求書の日付や支払日ではない。国税庁のお知らせ(令和8年9月)とインボイスQ&A 問113-3 で確かめた
+TRANSITIONAL = (("2023-10-01", "2026-09-30", 80), ("2026-10-01", "2028-09-30", 70),
+                ("2028-10-01", "2030-09-30", 50), ("2030-10-01", "2031-09-30", 30))
+TRANSITIONAL_END = "2031-09-30"
+NO_INVOICE = {"revoked", "expired", "not_yet"}  # 取引日の時点で登録が無かったと公表データから分かる状態
+
+
+def transitional_rate(day):
+    """取引日(課税仕入れの日)の経過措置の割合。制度の前(2023-10-01 より前)は None、経過措置の後は 0。"""
+    s = day.isoformat() if hasattr(day, "isoformat") else str(day)
+    if s < TRANSITIONAL[0][0]:
+        return None
+    for a, b, r in TRANSITIONAL:
+        if a <= s <= b:
+            return {"rate": r, "from": a, "to": b}
+    return {"rate": 0, "from": "", "to": ""}
+
+
+def transitional_note(dr):
+    if dr["rate"]:
+        return (f"この取引日が課税仕入れの日(商品は引渡し・役務は完了の日。請求書の日付や支払日ではない)なら、"
+                f"登録のない相手からの仕入れの控除は経過措置で {dr['rate']}%({dr['from']}〜{dr['to']}。"
+                "帳簿への記載などの条件あり・国税庁 インボイスQ&A 問113-3)")
+    return (f"この取引日が課税仕入れの日なら、経過措置は {TRANSITIONAL_END} で終わっており、"
+            "登録のない相手からの仕入れは控除できません(国税庁のお知らせ)")  # 表題の行が上にある書き出しのため、見出しの行を探す行数
 
 
 def _partner_columns(heads):
@@ -410,6 +438,14 @@ def load_partners_csv(text):
     return read_partners_csv(text)["partners"]
 
 
+NO_NUMBER_NOTE = ("登録番号の欄が空です。登録のない相手(免税事業者・一人親方など)として扱いました。"
+                  "登録している相手なら、請求書の登録番号を一覧に入れてください")
+
+
+def _blank(v):
+    return v is None or str(v).strip() == ""
+
+
 def check_partners(partners, records, on=None, limit=None):
     """取引先ごとの状態を返す。on: 判定する日(既定は今日)。limit: 確かめる件数の上限(無料の版で使う)。"""
     on = on or date.today()
@@ -423,8 +459,25 @@ def check_partners(partners, records, on=None, limit=None):
         num, notes = normalize_regno(p.get("registration_number"))
         item = {"name": p.get("name", ""), "input": p.get("registration_number", ""), "number": num,
                 "date": p.get("date", "") or "", "notes": list(p.get("notes") or []) + list(notes), "status": None, "public_name": "", "name_match": None,
-                "registration_date": "", "disposal_date": "", "expire_date": "", "update_date": "", "kind": ""}
-        if not num:
+                "registration_date": "", "disposal_date": "", "expire_date": "", "update_date": "", "kind": "",
+                "deduction_rate": None}
+        if _blank(p.get("registration_number")):
+            # 登録番号の欄が空 = 一覧の持ち主が「登録のない相手」として持っている取引先(0.3.8)。
+            # 会計ソフトの書き出しでは免税事業者(一人親方など)の行が空のまま並ぶので、「形の誤り」として毎回騒がない。
+            # 取引日があれば、その日の経過措置の割合を添える(登録のない相手からの仕入れ。インボイスQ&A 問113-3)
+            item["status"] = "no_number"
+            item["notes"] = [n for n in item["notes"] if n != "登録番号がありません"] + [NO_NUMBER_NOTE]
+            pd = _to_date(p.get("date"))
+            if pd:
+                item["notes"].append(f"取引日 {pd.isoformat()} の時点で判定")
+                dr = transitional_rate(pd)
+                if dr:
+                    item["deduction_rate"] = dr["rate"]
+                    item["notes"].append(transitional_note(dr))
+            elif str(p.get("date") or "").strip():
+                item["date_unreadable"] = True
+                item["notes"].append(f"取引日「{p.get('date')}」が読めません。取引日を直すと、その日の経過措置の割合を出します")
+        elif not num:
             item["status"] = "bad_number"
         elif num not in records:
             item["status"] = "not_found"
@@ -439,6 +492,10 @@ def check_partners(partners, records, on=None, limit=None):
                 item["notes"].append("公表データの記録に登録日(取消・失効なら その日付)が無く、判定できません。公表サイトで確かめてください")
             if pd:
                 item["notes"].append(f"取引日 {day.isoformat()} の時点で判定")
+                dr = transitional_rate(pd) if item["status"] in NO_INVOICE else None
+                if dr:
+                    item["deduction_rate"] = dr["rate"]
+                    item["notes"].append(transitional_note(dr))
             elif str(p.get("date") or "").strip():
                 item["date_unreadable"] = True
                 item["notes"].append(f"取引日「{p.get('date')}」が読めません。{on.isoformat()} の時点で仮に判定したので、取引日を直して確かめてください")
@@ -511,6 +568,12 @@ def diff_results(prev, cur):
     # そうしないと、何も変わっていない取引先が「一覧から外れた」「一覧に追加」の2行で毎回届いてしまう(0.3.5)
     def same_partner(r):
         return (r.get("number"), _norm_name(r.get("name"))) if r.get("number") else None
+
+    # 0.3.7 までの結果では、登録番号の欄が空の行は「形の誤り」(bad_number)だった。版を上げた日に
+    # 「形の誤り → 登録番号なし」と全部の行が届かないよう、同じ状態として比べる(0.3.8)
+    def status_of(r):
+        st = r.get("status")
+        return "no_number" if st == "bad_number" and _blank(r.get("input")) and not r.get("number") else st
     spare = {}
     for k in sorted((k for k in a if k not in b), key=lambda k: str(a[k].get("date") or "")):
         sp = same_partner(a[k])
@@ -522,6 +585,20 @@ def diff_results(prev, cur):
         if sp and spare.get(sp):
             paired[k] = spare[sp].pop(0)
     used = set(paired.values())
+    # 登録番号の欄が空だった取引先に番号を入れた(または番号を消した)日は、名前が同じなら同じ取引先として
+    # 「登録番号なし → 登録中」のように状態の変化で届ける(「外れた」「追加」の2行にしない。0.3.8)
+    left = {}
+    for k in sorted((k for k in a if k not in b and k not in used), key=lambda k: str(a[k].get("date") or "")):
+        nm = _norm_name(a[k].get("name"))
+        if nm:
+            left.setdefault(nm, []).append(k)
+    for k in sorted((k for k in b if k not in a and k not in paired), key=lambda k: str(b[k].get("date") or "")):
+        nm = _norm_name(b[k].get("name"))
+        cands = [x for x in left.get(nm, []) if not (a[x].get("number") and b[k].get("number"))]
+        if nm and cands:
+            paired[k] = cands[0]
+            left[nm].remove(cands[0])
+            used.add(cands[0])
 
     changes = []
     for k, r in b.items():
@@ -529,9 +606,9 @@ def diff_results(prev, cur):
         if o is None:
             changes.append({"kind": "new", "name": r["name"], "number": r["number"], "now": r["status_ja"]})
             continue
-        if o.get("status") != r.get("status"):
+        if status_of(o) != status_of(r):
             c = {"kind": "status", "name": r["name"], "number": r["number"],
-                 "before": STATUS_JA.get(o.get("status"), o.get("status")), "now": r["status_ja"]}
+                 "before": STATUS_JA.get(status_of(o), o.get("status")), "now": r["status_ja"]}
             # 取消・失効になったときは、その日付も一緒に届ける(この日より後の取引の請求書を確かめる目安。0.3.1)
             since = {"revoked": r.get("disposal_date"), "expired": r.get("expire_date")}.get(r.get("status"))
             if since:
