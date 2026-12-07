@@ -22,7 +22,8 @@
     not_found: "公表データに見つからない",
     deleted: "公表データから削除",
     bad_number: "登録番号の形の誤り",
-    no_date: "日付が無く判定できない"
+    no_date: "日付が無く判定できない",
+    no_number: "登録番号なし(登録のない相手として扱う)"
   };
   var ALERT = { revoked: 1, expired: 1, not_found: 1, deleted: 1, bad_number: 1, not_yet: 1, no_date: 1 };
 
@@ -411,6 +412,33 @@
 
   var KIND_JA = { "1": "個人", "2": "法人" };
 
+  // 経過措置(0.3.7)。Python の版と同じ区切り(国税庁のお知らせ 令和8年9月・インボイスQ&A 問113-3)
+  var TRANSITIONAL = [["2023-10-01", "2026-09-30", 80], ["2026-10-01", "2028-09-30", 70],
+    ["2028-10-01", "2030-09-30", 50], ["2030-10-01", "2031-09-30", 30]];
+  var TRANSITIONAL_END = "2031-09-30";
+  var NO_INVOICE = { revoked: 1, expired: 1, not_yet: 1 };
+
+  function transitionalRate(day) {
+    if (day < TRANSITIONAL[0][0]) return null;
+    for (var i = 0; i < TRANSITIONAL.length; i++) {
+      var t = TRANSITIONAL[i];
+      if (t[0] <= day && day <= t[1]) return { rate: t[2], from: t[0], to: t[1] };
+    }
+    return { rate: 0, from: "", to: "" };
+  }
+
+  function transitionalNote(dr) {
+    if (dr.rate) return "この取引日が課税仕入れの日(商品は引渡し・役務は完了の日。請求書の日付や支払日ではない)なら、" +
+      "登録のない相手からの仕入れの控除は経過措置で " + dr.rate + "%(" + dr.from + "〜" + dr.to + "。" +
+      "帳簿への記載などの条件あり・国税庁 インボイスQ&A 問113-3)";
+    return "この取引日が課税仕入れの日なら、経過措置は " + TRANSITIONAL_END + " で終わっており、" +
+      "登録のない相手からの仕入れは控除できません(国税庁のお知らせ)";
+  }
+
+  var NO_NUMBER_NOTE = "登録番号の欄が空です。登録のない相手(免税事業者・一人親方など)として扱いました。" +
+    "登録している相手なら、請求書の登録番号を一覧に入れてください";
+  function blank(v) { return v == null || String(v).trim() === ""; }
+
   function checkPartners(partners, records, on, limit) {
     on = toDate(on) || today();
     var results = [], skipped = 0;
@@ -419,8 +447,21 @@
       var nr = normalizeRegno(p.registration_number), num = nr[0];
       var item = { name: p.name || "", input: p.registration_number || "", number: num, date: p.date || "",
         notes: (p.notes || []).concat(nr[1]),
-        status: null, public_name: "", name_match: null, registration_date: "", disposal_date: "", expire_date: "", update_date: "", kind: "" };
-      if (!num) item.status = "bad_number";
+        status: null, public_name: "", name_match: null, registration_date: "", disposal_date: "", expire_date: "", update_date: "", kind: "", deduction_rate: null };
+      if (blank(p.registration_number)) {
+        // 登録番号の欄が空 = 登録のない相手として持っている取引先(Python の check_partners と同じ。0.3.8)
+        item.status = "no_number";
+        item.notes = item.notes.filter(function (n) { return n !== "登録番号がありません"; }).concat([NO_NUMBER_NOTE]);
+        var nd = toDate(p.date);
+        if (nd) {
+          item.notes.push("取引日 " + nd + " の時点で判定");
+          var ndr = transitionalRate(nd);
+          if (ndr) { item.deduction_rate = ndr.rate; item.notes.push(transitionalNote(ndr)); }
+        } else if (String(p.date || "").trim()) {
+          item.date_unreadable = true;
+          item.notes.push("取引日「" + p.date + "」が読めません。取引日を直すと、その日の経過措置の割合を出します");
+        }
+      } else if (!num) item.status = "bad_number";
       else if (!records[num]) item.status = "not_found";
       else {
         var pd = toDate(p.date), day = pd || on;
@@ -431,8 +472,11 @@
         } else if (item.status === "no_date") {
           item.notes.push("公表データの記録に登録日(取消・失効なら その日付)が無く、判定できません。公表サイトで確かめてください");
         }
-        if (pd) item.notes.push("取引日 " + day + " の時点で判定");
-        else if (String(p.date || "").trim()) {
+        if (pd) {
+          item.notes.push("取引日 " + day + " の時点で判定");
+          var dr = NO_INVOICE[item.status] ? transitionalRate(pd) : null;
+          if (dr) { item.deduction_rate = dr.rate; item.notes.push(transitionalNote(dr)); }
+        } else if (String(p.date || "").trim()) {
           item.date_unreadable = true;
           item.notes.push("取引日「" + p.date + "」が読めません。" + on + " の時点で仮に判定したので、取引日を直して確かめてください");
         }
@@ -492,11 +536,27 @@
       var sp = samePartner(b[k]);
       if (sp && spare[sp] && spare[sp].length) { paired[k] = spare[sp].shift(); used[paired[k]] = true; }
     });
+    // 登録番号の欄が空だった取引先に番号を入れた(消した)日は、名前が同じなら同じ取引先として状態の変化で届ける(0.3.8)
+    var left = {};
+    Object.keys(a).filter(function (k) { return !b[k] && !used[k]; }).sort(byDate(a)).forEach(function (k) {
+      var nm = normName(a[k].name);
+      if (nm) (left[nm] = left[nm] || []).push(k);
+    });
+    Object.keys(b).filter(function (k) { return !a[k] && !paired[k]; }).sort(byDate(b)).forEach(function (k) {
+      var nm = normName(b[k].name);
+      if (!nm || !left[nm]) return;
+      for (var i = 0; i < left[nm].length; i++) {
+        var x = left[nm][i];
+        if (!(a[x].number && b[k].number)) { paired[k] = x; used[x] = true; left[nm].splice(i, 1); return; }
+      }
+    });
+    // 0.3.7 までの結果では欄が空の行は bad_number だった。版を上げた日に全部の行が届かないよう同じ状態として比べる
+    function statusOf(r) { return r.status === "bad_number" && blank(r.input) && !r.number ? "no_number" : r.status; }
     Object.keys(b).forEach(function (k) {
       var r = b[k], o = a[k] || (paired[k] ? a[paired[k]] : null);
       if (!o) { changes.push({ kind: "new", name: r.name, number: r.number, now: r.status_ja }); return; }
-      if (o.status !== r.status) {
-        var c = { kind: "status", name: r.name, number: r.number, before: STATUS_JA[o.status] || o.status, now: r.status_ja };
+      if (statusOf(o) !== statusOf(r)) {
+        var c = { kind: "status", name: r.name, number: r.number, before: STATUS_JA[statusOf(o)] || o.status, now: r.status_ja };
         // 取消・失効になったときは、その日付も一緒に届ける(Python の diff_results と同じ。0.3.1)
         var since = r.status === "revoked" ? r.disposal_date : (r.status === "expired" ? r.expire_date : "");
         if (since) c.since = since;
