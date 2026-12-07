@@ -39,7 +39,7 @@ def run_node(on="2026-11-11", limit="-", partners=None, records=None):
 
 
 KEYS = ("name", "input", "number", "date", "notes", "status", "status_ja", "public_name", "name_match",
-        "registration_date", "disposal_date", "expire_date", "update_date", "alert", "kind")
+        "registration_date", "disposal_date", "expire_date", "update_date", "alert", "kind", "deduction_rate")
 
 
 @unittest.skipUnless(shutil.which("node"), "node が無い")
