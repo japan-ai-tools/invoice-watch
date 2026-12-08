@@ -446,6 +446,39 @@ def _blank(v):
     return v is None or str(v).strip() == ""
 
 
+def _upcoming_end(rec, on):
+    """公表の記録に、判定の日(on)より後の取消・失効の日があれば (日付, "revoked"/"expired") を返す(早い方)。無ければ None"""
+    ends = [(d, k) for d, k in ((_to_date(rec.get("disposalDate")), "revoked"), (_to_date(rec.get("expireDate")), "expired"))
+            if d and d > on]
+    if not ends:
+        return None
+    d, k = min(ends)
+    return d.isoformat(), k
+
+
+def ending_note(day, kind):
+    what = STATUS_JA.get(kind, kind)
+    s = (f"公表データでは {day} に{what}になります。この日以後の取引は登録のない相手からの仕入れとして扱い、"
+         "その日以後の請求書の登録番号を確かめてください")
+    dr = transitional_rate(_to_date(day))
+    if dr and dr["rate"]:
+        s += f"(この日の経過措置は {dr['rate']}%)"
+    elif dr:
+        s += "(この日は経過措置の後で、控除できません)"
+    return s
+
+
+def _ends_of(r, on=""):
+    """前回の結果の「これから登録が終わる日」。0.3.8 までの結果には ends_on が無いので、登録中の行の取消・失効の日のうち
+    前回の判定の日(on)より後の日から読む(版を上げた日に、前から載っていた失効の予定を「新しく公表された」と届けない)"""
+    if "ends_on" in r:
+        return r.get("ends_on") or ""
+    if r.get("status") != "registered":
+        return ""
+    ds = [d for d in (r.get("disposal_date"), r.get("expire_date")) if d and str(d) > str(on or "")]
+    return min(ds) if ds else ""
+
+
 def check_partners(partners, records, on=None, limit=None):
     """取引先ごとの状態を返す。on: 判定する日(既定は今日)。limit: 確かめる件数の上限(無料の版で使う)。"""
     on = on or date.today()
@@ -509,6 +542,14 @@ def check_partners(partners, records, on=None, limit=None):
             item["expire_date"] = rec.get("expireDate", "")
             # 確かめた証拠: 判定に使った公表の記録の更新年月日(いつの公表内容で判定したか。あとで説明できるように残す)
             item["update_date"] = rec.get("updateDate", "")
+            # これから登録が終わる取引先(0.3.9): 判定の日には登録中でも、公表データに判定の日より後の取消・失効の日が
+            # 載っていれば前もって知らせる。登録の取消しを求める届出書を出した事業者は、原則 翌課税期間の初日に失効する
+            # (国税庁 D1-70)。その日以後の取引は登録のない相手からの仕入れになるので、その日の経過措置の割合も添える
+            if item["status"] == "registered":
+                ends = _upcoming_end(rec, on)
+                if ends:
+                    item["ends_on"], item["ends_as"] = ends
+                    item["notes"].append(ending_note(*ends))
             if item["public_name"] and item["name"]:
                 item["name_match"] = _norm_name(item["public_name"]) == _norm_name(item["name"])
                 if not item["name_match"]:
@@ -556,6 +597,7 @@ def diff_results(prev, cur):
 
     # 同じ名前・番号で取引日だけ違う行を別々に比べる。取引日を持たない古い版の結果と比べるときは、取引日を見ない
     old_rows = rows_of(prev or {"results": []})
+    prev_on = prev.get("on", "") if isinstance(prev, dict) else ""
     use_date = all("date" in r for r in old_rows)
 
     def index(rows):
@@ -614,6 +656,12 @@ def diff_results(prev, cur):
             if since:
                 c["since"] = since
             changes.append(c)
+        elif r.get("status") == "registered" and status_of(o) == "registered" and _ends_of(o, prev_on) != (r.get("ends_on") or ""):
+            # 登録中のまま、取消・失効の予定の日が公表データに載った(または消えた・変わった)日に1行で届ける(0.3.9)
+            c = {"kind": "ending", "name": r["name"], "number": r["number"], "before": _ends_of(o, prev_on), "now": r.get("ends_on") or ""}
+            if r.get("ends_as"):
+                c["as"] = STATUS_JA.get(r["ends_as"], r["ends_as"])
+            changes.append(c)
         # 今回の名称が空なのは「変わった」ではなく「載っていない」(個人事業者の氏名はダウンロードデータから削除される。
         # 公表サイト よくある質問 3-3・3-5)。Web-API の結果からダウンロードに切り替えた日に、名称の変更と誤って知らせない
         if o.get("public_name") and r.get("public_name") and o.get("public_name") != r.get("public_name"):
@@ -627,7 +675,8 @@ def diff_results(prev, cur):
 
 
 CHANGES_CSV_HEAD = ["名前", "登録番号", "区分", "変わったこと", "前回", "今回", "取消・失効の日", "確かめること"]
-_KIND_CHANGE_JA = {"status": "状態", "name": "公表の名称", "new": "一覧に追加", "removed": "一覧から外れた"}
+_KIND_CHANGE_JA = {"status": "状態", "name": "公表の名称", "new": "一覧に追加", "removed": "一覧から外れた",
+                   "ending": "これから登録が終わる"}
 
 
 def _csv_cell(v):
@@ -649,10 +698,13 @@ def changes_to_csv(res, attribution=None):
         todo = ""
         if c.get("kind") == "status" and c.get("since"):
             todo = f"{c['since']} 以後の取引の請求書(登録番号・控除の扱い)を確かめる"
+        elif c.get("kind") == "ending" and c.get("now"):
+            todo = f"{c['now']} 以後の取引の請求書(登録番号・控除の扱い)を確かめる"
         elif c.get("kind") == "name":
             todo = "番号の取り違えか名称の変更かを取引先に確かめる"
         w.writerow([_csv_cell(x) for x in (c.get("name"), c.get("number"), kind, _KIND_CHANGE_JA.get(c.get("kind"), c.get("kind")),
-                                           c.get("before", ""), c.get("now", ""), c.get("since", ""), todo)])
+                                           c.get("before", ""), c.get("now", ""),
+                                           c.get("since") or (c.get("now", "") if c.get("kind") == "ending" else ""), todo)])
     f = res.get("freshness") or {}
     if f.get("stale"):
         # 変わった取引先が0件でも「変化なし」と読まれないよう、古いことを CSV の中にも書く
