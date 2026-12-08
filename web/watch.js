@@ -439,6 +439,29 @@
     "登録している相手なら、請求書の登録番号を一覧に入れてください";
   function blank(v) { return v == null || String(v).trim() === ""; }
 
+  // これから登録が終わる取引先(Python の _upcoming_end・ending_note と同じ。0.3.9)
+  function upcomingEnd(rec, on) {
+    var best = null;
+    [[toDate(rec.disposalDate), "revoked"], [toDate(rec.expireDate), "expired"]].forEach(function (e) {
+      if (e[0] && e[0] > on && (!best || e[0] < best[0] || (e[0] === best[0] && e[1] < best[1]))) best = e;
+    });
+    return best;
+  }
+  function endingNote(day, kind) {
+    var s = "公表データでは " + day + " に" + (STATUS_JA[kind] || kind) + "になります。この日以後の取引は登録のない相手からの仕入れとして扱い、" +
+      "その日以後の請求書の登録番号を確かめてください";
+    var dr = transitionalRate(day);
+    if (dr && dr.rate) s += "(この日の経過措置は " + dr.rate + "%)";
+    else if (dr) s += "(この日は経過措置の後で、控除できません)";
+    return s;
+  }
+  function endsOf(r, on) {
+    if (Object.prototype.hasOwnProperty.call(r, "ends_on")) return r.ends_on || "";
+    if (r.status !== "registered") return "";
+    var ds = [r.disposal_date, r.expire_date].filter(function (d) { return d && String(d) > String(on || ""); }).sort();
+    return ds.length ? ds[0] : "";
+  }
+
   function checkPartners(partners, records, on, limit) {
     on = toDate(on) || today();
     var results = [], skipped = 0;
@@ -489,6 +512,10 @@
         item.expire_date = rec.expireDate || "";
         // 確かめた証拠: 判定に使った公表の記録の更新年月日
         item.update_date = rec.updateDate || "";
+        if (item.status === "registered") {
+          var ends = upcomingEnd(rec, on);
+          if (ends) { item.ends_on = ends[0]; item.ends_as = ends[1]; item.notes.push(endingNote(ends[0], ends[1])); }
+        }
         if (item.public_name && item.name) {
           item.name_match = normName(item.public_name) === normName(item.name);
           if (!item.name_match) item.notes.push("公表の名称は「" + item.public_name + "」です。取引先の名前と違います(番号の取り違えか名称の変更)");
@@ -516,6 +543,7 @@
     function rowsOf(res) { return (res && res.results) || res || []; }
     // 同じ名前・番号で取引日だけ違う行を別々に比べる。取引日を持たない古い版の結果と比べるときは、取引日を見ない
     var oldRows = rowsOf(prev || { results: [] });
+    var prevOn = (prev && !Array.isArray(prev) && prev.on) || "";
     var useDate = oldRows.every(function (r) { return Object.prototype.hasOwnProperty.call(r, "date"); });
     function index(rows) {
       var m = {};
@@ -561,6 +589,11 @@
         var since = r.status === "revoked" ? r.disposal_date : (r.status === "expired" ? r.expire_date : "");
         if (since) c.since = since;
         changes.push(c);
+      } else if (r.status === "registered" && statusOf(o) === "registered" && endsOf(o, prevOn) !== (r.ends_on || "")) {
+        // 登録中のまま、取消・失効の予定の日が載った(消えた・変わった)日に1行で届ける(0.3.9)
+        var e = { kind: "ending", name: r.name, number: r.number, before: endsOf(o, prevOn), now: r.ends_on || "" };
+        if (r.ends_as) e.as = STATUS_JA[r.ends_as] || r.ends_as;
+        changes.push(e);
       }
       // 今回の名称が空なのは「載っていない」(個人事業者の氏名はダウンロードデータに無い)。名称の変更とは言わない
       if (o.public_name && r.public_name && o.public_name !== r.public_name) changes.push({ kind: "name", name: r.name, number: r.number, before: o.public_name, now: r.public_name });
