@@ -5,7 +5,12 @@ _CHANGE = {
     "name": lambda c: f"公表の名称 「{c.get('before')}」 → 「{c.get('now')}」",
     "new": lambda c: f"一覧に追加(今は {c.get('now')})",
     "removed": lambda c: f"一覧から外れた(前回は {c.get('before')})",
+    "ending": lambda c: (f"{c.get('now')} に{c.get('as') or '登録が終わる'}になると公表されました(この日以後の取引の請求書を確かめてください)"
+                         if c.get("now") else f"前回 公表されていた {c.get('before')} の取消・失効の予定が、公表データから消えました"),
 }
+
+
+STATUS_JA_END = {"revoked": "取消", "expired": "失効"}
 
 
 def _who(name, number, kind):
@@ -48,6 +53,14 @@ def format_text(res):
         out.append(f"  - {_who(r.get('name'), r.get('number') or r.get('input'), r.get('kind'))}: {r.get('status_ja')}")
         for n in r.get("notes", []):
             out.append(f"      {n}")
+    # これから登録が終わる取引先(0.3.9)。今は登録中なので要確認には入れず、別の欄で日付の早い順に見せる
+    ending = sorted((r for r in rows if r.get("ends_on")), key=lambda r: r["ends_on"])
+    if ending:
+        out.append("")
+        out.append(f"■ これから登録が終わる取引先: {len(ending)}件(今は登録中)")
+        for r in ending:
+            out.append(f"  - {_who(r.get('name'), r.get('number'), r.get('kind'))}: {r['ends_on']} に{STATUS_JA_END.get(r.get('ends_as'), '登録が終わる')}")
+        out.append("  この日以後の取引は登録のない相手からの仕入れになります。その日以後の請求書を確かめてください")
     # 登録番号の欄が空の取引先(0.3.8)。誤りではないので要確認には入れず、別の欄で数と経過措置の割合だけ見せる
     nonum = [r for r in rows if r.get("status") == "no_number" and not r.get("alert")]
     if nonum:
