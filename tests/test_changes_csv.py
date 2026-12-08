@@ -65,7 +65,7 @@ class TestChangesCsv(unittest.TestCase):
         rows = self.rows(changes_to_csv(d2))
         self.assertEqual(rows[0][:4], ["名前", "登録番号", "区分", "変わったこと"])
         body = [r for r in rows[1:] if r and r[0] and not r[0].startswith("出典")]
-        self.assertEqual(sorted(r[1] for r in body), ["T3000000000002", "T9111111111111"])
+        self.assertEqual(sorted(r[1] for r in body), ["T2000000000001", "T3000000000002", "T9111111111111"])  # 0.3.9: 失効の予定も
         rev = next(r for r in body if r[1] == "T3000000000002")
         self.assertEqual(rev[2], "個人")
         self.assertEqual(rev[6], "2026-11-11")
