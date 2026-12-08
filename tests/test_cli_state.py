@@ -46,7 +46,7 @@ class TestState(unittest.TestCase):
         self.assertEqual(code, 1)  # 変わった取引先がある
         res = json.loads(out)
         kinds = sorted((c["number"], c["kind"]) for c in res["changes"])
-        self.assertEqual(kinds, [("T3000000000002", "status"), ("T9111111111111", "name")])
+        self.assertEqual(kinds, [("T2000000000001", "ending"), ("T3000000000002", "status"), ("T9111111111111", "name")])
         # 同じデータでもう一度: 変化なし → 0(要確認が残っていても毎日は鳴らない)
         code, out, _ = run([self.p, self.full, self.diff, "--date", "2026-11-12", "--state", str(self.state), "--text"])
         self.assertEqual(code, 0)
@@ -78,7 +78,8 @@ class TestDemo(unittest.TestCase):
         buf = io.StringIO()
         self.assertEqual(demo(out=buf), 0)
         t = buf.getvalue()
-        self.assertIn("前回から変わった取引先: 2件", t)
+        self.assertIn("前回から変わった取引先: 3件", t)
+        self.assertIn("2027-01-01 に失効になると公表されました", t)  # 0.3.9
         self.assertIn("佐藤見本(電気工事)(個人事業者) T3000000000002: 登録中 → 取消", t)
         self.assertIn("「株式会社見本工業」 → 「株式会社見本テック」", t)
         self.assertIn("出典：国税庁適格請求書発行事業者公表サイト", t)
