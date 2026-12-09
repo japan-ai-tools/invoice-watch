@@ -125,6 +125,8 @@
         if (c.kind === "new") s += "今回から加わった(" + c.now + ")";
         else if (c.kind === "removed") s += "一覧から外れた(前回 " + c.before + ")";
         else if (c.kind === "name") s += "公表の名称が「" + c.before + "」→「" + c.now + "」";
+        else if (c.kind === "trade_name") s += "公表の屋号が「" + c.before + "」→「" + c.now + "」";
+        else if (c.kind === "popular_name") s += "公表の通称・旧姓が「" + c.before + "」→「" + c.now + "」";
         else if (c.kind === "ending") s += c.now ? (c.now + " に" + (c.as || "登録が終わる") + "になると公表された(この日以後の請求書を確かめる)")
           : ("前回 公表されていた " + c.before + " の取消・失効の予定が消えた");
         else s += c.before + " → " + c.now;
