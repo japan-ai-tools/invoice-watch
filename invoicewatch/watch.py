@@ -49,6 +49,9 @@ _KEYMAP = {
     "latest": ("latest", "最新履歴"),
     "kind": ("kind", "人格区分"),
     "name": ("name", "氏名又は名称", "名称"),
+    # 主たる屋号・通称(旧姓)。個人事業者が公表を申し出た場合だけ載る(0.3.10)。取引先の一覧には屋号で入っていることが多い
+    "tradeName": ("tradeName", "主たる屋号", "屋号"),
+    "popularName": ("popularName_previousName", "通称・旧姓", "通称"),
 }
 
 
@@ -125,6 +128,39 @@ def _norm_name(s):
                  ("㈱", "株式会社"), ("㈲", "有限会社")):
         s = s.replace(a, b)
     return s
+
+
+# 法人の種類(0.3.11)。会計ソフトの取引先の名前は「見本商事」「(株)見本商事」「見本商事(株)」のように法人の種類を
+# 省いたり前後を入れ替えたりして入っていることが多い。公表の名称「見本商事株式会社」とだけ比べると、正しい番号でも
+# 毎回「名前と違います」の要確認になり、見張りの知らせが雑音になる。名前の頭と終わりの法人の種類だけを除いて比べる
+# (名前の途中の語は除かない)。長い語から先に除く(「医療法人社団」を「医療法人」より先に)
+LEGAL_FORMS = sorted({
+    "株式会社", "有限会社", "合同会社", "合資会社", "合名会社", "一般社団法人", "一般財団法人", "公益社団法人", "公益財団法人",
+    "特定非営利活動法人", "npo法人", "医療法人社団", "医療法人財団", "医療法人", "社会福祉法人", "学校法人", "宗教法人",
+    "税理士法人", "弁護士法人", "司法書士法人", "行政書士法人", "社会保険労務士法人", "監査法人", "農事組合法人",
+    "(資)", "(名)", "(一社)", "(一財)", "(公社)", "(公財)", "(特非)", "(医)", "(福)", "(学)", "(宗)", "(税)", "(社)", "(財)",
+}, key=lambda f: (-len(f), f))
+
+
+def _core_name(s):
+    """名前の頭と終わりの法人の種類を除いた芯(0.3.11)。法人の種類しか無い名前は空を返す"""
+    n = _norm_name(s).lower()
+    changed = True
+    while changed and n:
+        changed = False
+        for f in LEGAL_FORMS:
+            if len(n) > len(f) and n.startswith(f):
+                n, changed = n[len(f):], True
+                break
+            if len(n) > len(f) and n.endswith(f):
+                n, changed = n[:-len(f)], True
+                break
+    return "" if n in LEGAL_FORMS else n
+
+
+def _same_key(s):
+    """一覧の中・前回と今回で同じ取引先かを見る鍵。法人の種類の書き方だけの違いは同じ(0.3.11)"""
+    return _core_name(s) or _norm_name(s)
 
 
 def _get(rec, keys):
@@ -479,6 +515,45 @@ def _ends_of(r, on=""):
     return min(ds) if ds else ""
 
 
+def _match_name(item):
+    """取引先の名前を公表の名称・屋号・通称と比べる(0.3.10)。
+    個人事業者は一覧に屋号(「山田工務店」)で入っていることが多く、公表の名称(氏名)とだけ比べると、正しい番号でも
+    毎回「名前と違います」の要確認になっていた。屋号・通称のどれかと合えば一致とする。
+    公表の名称が空(ダウンロードデータの個人事業者)で屋号・通称だけがあるときは、合わなくても要確認にしない
+    (一覧に氏名で入れている人もいるため)。そのときは屋号を見せて、一度だけ目で確かめてもらう"""
+    name, pub = item["name"], item["public_name"]
+    others = [(lbl, v) for lbl, v in (("屋号", item.get("trade_name")), ("通称・旧姓", item.get("popular_name"))) if v]
+    if not name:
+        if not pub and not others:
+            item["notes"].append("公表データに名称がありません(個人事業者はダウンロードデータで氏名が空)。名称は目で確かめてください")
+        return
+    mine = _norm_name(name)
+    if pub and _norm_name(pub) == mine:
+        item["name_match"] = True
+        return
+    hit = next(((lbl, v) for lbl, v in others if _norm_name(v) == mine), None)
+    if hit:
+        item["name_match"] = True
+        item["notes"].append(f"公表の{hit[0]}「{hit[1]}」と一致しました")
+        return
+    # 法人の種類の書き方(省略・前後・略号)だけが違うなら同じ相手(0.3.11)。要確認にせず、どれと合ったかを書き添える
+    core = _core_name(name)
+    hit = next(((lbl, v) for lbl, v in ([("名称", pub)] if pub else []) + others if core and _core_name(v) == core), None)
+    if hit:
+        item["name_match"] = True
+        item["notes"].append(f"公表の{hit[0]}「{hit[1]}」と、法人の種類(株式会社など)の書き方だけが違います。同じ相手として扱いました")
+        return
+    shown = "".join(f"・{lbl}「{v}」" for lbl, v in others)
+    if pub:
+        item["name_match"] = False
+        item["notes"].append(f"公表の名称は「{pub}」{shown}です。取引先の名前と違います(番号の取り違えか名称の変更)")
+    elif others:
+        item["notes"].append(f"公表データに氏名はありませんが、{shown[1:]}が載っています。取引先の名前と違うので、"
+                             "番号の取り違えでないか一度だけ目で確かめてください(一覧に氏名で入れているなら問題ありません)")
+    else:
+        item["notes"].append("公表データに名称がありません(個人事業者はダウンロードデータで氏名が空)。名称は目で確かめてください")
+
+
 def check_partners(partners, records, on=None, limit=None):
     """取引先ごとの状態を返す。on: 判定する日(既定は今日)。limit: 確かめる件数の上限(無料の版で使う)。"""
     on = on or date.today()
@@ -493,7 +568,7 @@ def check_partners(partners, records, on=None, limit=None):
         item = {"name": p.get("name", ""), "input": p.get("registration_number", ""), "number": num,
                 "date": p.get("date", "") or "", "notes": list(p.get("notes") or []) + list(notes), "status": None, "public_name": "", "name_match": None,
                 "registration_date": "", "disposal_date": "", "expire_date": "", "update_date": "", "kind": "",
-                "deduction_rate": None}
+                "deduction_rate": None, "trade_name": "", "popular_name": ""}
         if _blank(p.get("registration_number")):
             # 登録番号の欄が空 = 一覧の持ち主が「登録のない相手」として持っている取引先(0.3.8)。
             # 会計ソフトの書き出しでは免税事業者(一人親方など)の行が空のまま並ぶので、「形の誤り」として毎回騒がない。
@@ -550,12 +625,9 @@ def check_partners(partners, records, on=None, limit=None):
                 if ends:
                     item["ends_on"], item["ends_as"] = ends
                     item["notes"].append(ending_note(*ends))
-            if item["public_name"] and item["name"]:
-                item["name_match"] = _norm_name(item["public_name"]) == _norm_name(item["name"])
-                if not item["name_match"]:
-                    item["notes"].append(f"公表の名称は「{item['public_name']}」です。取引先の名前と違います(番号の取り違えか名称の変更)")
-            elif not item["public_name"]:
-                item["notes"].append("公表データに名称がありません(個人事業者はダウンロードデータで氏名が空)。名称は目で確かめてください")
+            item["trade_name"] = rec.get("tradeName", "")
+            item["popular_name"] = rec.get("popularName", "")
+            _match_name(item)
         item["status_ja"] = STATUS_JA[item["status"]]
         results.append(item)
     _mark_same_number(results)
@@ -571,17 +643,17 @@ def _mark_same_number(results):
     """一覧の中で、同じ登録番号が別の名前の取引先にも使われていれば、その行に印を付ける(0.3.3)。
     番号を写し間違えると、別の取引先の番号でも公表データでは「登録中」と出てしまう。法人なら公表の名称との食い違いで
     気づけるが、個人事業者はダウンロードデータで氏名が空なので、一覧の中の重なりが ほぼ唯一の手がかりになる。
-    名前は _norm_name でそろえて比べる(「(株)見本」と「株式会社見本」は同じ)。同じ名前で取引日だけ違う行は印を付けない"""
+    名前は _same_key でそろえて比べる(「(株)見本」「株式会社見本」「見本」は同じ。0.3.11)。同じ名前で取引日だけ違う行は印を付けない"""
     names = {}
     for r in results:
-        nm = _norm_name(r.get("name"))
+        nm = _same_key(r.get("name"))
         if r.get("number") and nm:
             names.setdefault(r["number"], {}).setdefault(nm, r.get("name"))
     for r in results:
         seen = names.get(r.get("number")) or {}
         if len(seen) < 2:
             continue
-        mine = _norm_name(r.get("name"))
+        mine = _same_key(r.get("name"))
         others = [v for k, v in seen.items() if k != mine]
         if not mine or not others:
             continue
@@ -609,7 +681,7 @@ def diff_results(prev, cur):
     # 取引日だけが動いた(会計ソフトの書き出しの「取引年月日」は最後の取引の日で毎月変わる)行は、同じ取引先として比べる。
     # そうしないと、何も変わっていない取引先が「一覧から外れた」「一覧に追加」の2行で毎回届いてしまう(0.3.5)
     def same_partner(r):
-        return (r.get("number"), _norm_name(r.get("name"))) if r.get("number") else None
+        return (r.get("number"), _same_key(r.get("name"))) if r.get("number") else None
 
     # 0.3.7 までの結果では、登録番号の欄が空の行は「形の誤り」(bad_number)だった。版を上げた日に
     # 「形の誤り → 登録番号なし」と全部の行が届かないよう、同じ状態として比べる(0.3.8)
@@ -667,6 +739,11 @@ def diff_results(prev, cur):
         if o.get("public_name") and r.get("public_name") and o.get("public_name") != r.get("public_name"):
             changes.append({"kind": "name", "name": r["name"], "number": r["number"],
                             "before": o.get("public_name"), "now": r.get("public_name")})
+        # 屋号・通称の変更(0.3.10)。個人事業者はダウンロードデータに氏名が無いので、屋号が変わったことが名前の変化の唯一の手がかり。
+        # 0.3.9 までの結果には屋号の欄が無い(空)ので、版を上げた日に「変わった」と言わない
+        for key, kind in (("trade_name", "trade_name"), ("popular_name", "popular_name")):
+            if o.get(key) and r.get(key) and _norm_name(o.get(key)) != _norm_name(r.get(key)):
+                changes.append({"kind": kind, "name": r["name"], "number": r["number"], "before": o.get(key), "now": r.get(key)})
     for k, o in a.items():
         if k not in b and k not in used:
             changes.append({"kind": "removed", "name": o.get("name"), "number": o.get("number"),
@@ -676,7 +753,7 @@ def diff_results(prev, cur):
 
 CHANGES_CSV_HEAD = ["名前", "登録番号", "区分", "変わったこと", "前回", "今回", "取消・失効の日", "確かめること"]
 _KIND_CHANGE_JA = {"status": "状態", "name": "公表の名称", "new": "一覧に追加", "removed": "一覧から外れた",
-                   "ending": "これから登録が終わる"}
+                   "ending": "これから登録が終わる", "trade_name": "公表の屋号", "popular_name": "公表の通称・旧姓"}
 
 
 def _csv_cell(v):
@@ -702,6 +779,8 @@ def changes_to_csv(res, attribution=None):
             todo = f"{c['now']} 以後の取引の請求書(登録番号・控除の扱い)を確かめる"
         elif c.get("kind") == "name":
             todo = "番号の取り違えか名称の変更かを取引先に確かめる"
+        elif c.get("kind") in ("trade_name", "popular_name"):
+            todo = "屋号・通称の変更か番号の取り違えかを確かめ、必要なら一覧の名前も直す"
         w.writerow([_csv_cell(x) for x in (c.get("name"), c.get("number"), kind, _KIND_CHANGE_JA.get(c.get("kind"), c.get("kind")),
                                            c.get("before", ""), c.get("now", ""),
                                            c.get("since") or (c.get("now", "") if c.get("kind") == "ending" else ""), todo)])
