@@ -3,6 +3,8 @@
 _CHANGE = {
     "status": lambda c: f"{c.get('before')} → {c.get('now')}" + (f"({c['since']} から。この日以後の取引の請求書を確かめてください)" if c.get("since") else ""),
     "name": lambda c: f"公表の名称 「{c.get('before')}」 → 「{c.get('now')}」",
+    "trade_name": lambda c: f"公表の屋号 「{c.get('before')}」 → 「{c.get('now')}」",
+    "popular_name": lambda c: f"公表の通称・旧姓 「{c.get('before')}」 → 「{c.get('now')}」",
     "new": lambda c: f"一覧に追加(今は {c.get('now')})",
     "removed": lambda c: f"一覧から外れた(前回は {c.get('before')})",
     "ending": lambda c: (f"{c.get('now')} に{c.get('as') or '登録が終わる'}になると公表されました(この日以後の取引の請求書を確かめてください)"
