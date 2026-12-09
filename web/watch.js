@@ -36,7 +36,10 @@
     process: ["process", "事業者処理区分"],
     latest: ["latest", "最新履歴"],
     kind: ["kind", "人格区分"],
-    name: ["name", "氏名又は名称", "名称"]
+    name: ["name", "氏名又は名称", "名称"],
+    // 主たる屋号・通称(旧姓)。個人事業者が公表を申し出た場合だけ載る(0.3.10)
+    tradeName: ["tradeName", "主たる屋号", "屋号"],
+    popularName: ["popularName_previousName", "通称・旧姓", "通称"]
   };
 
   function nfkc(s) { return String(s == null ? "" : s).normalize("NFKC"); }
@@ -66,7 +69,7 @@
   function markSameNumber(results) {
     var names = new Map();
     results.forEach(function (r) {
-      var nm = normName(r.name);
+      var nm = sameKey(r.name);
       if (!r.number || !nm) return;
       if (!names.has(r.number)) names.set(r.number, new Map());
       if (!names.get(r.number).has(nm)) names.get(r.number).set(nm, r.name);
@@ -74,7 +77,7 @@
     results.forEach(function (r) {
       var seen = names.get(r.number);
       if (!seen || seen.size < 2) return;
-      var mine = normName(r.name), others = [];
+      var mine = sameKey(r.name), others = [];
       seen.forEach(function (v, k) { if (k !== mine) others.push(v); });
       if (!mine || !others.length) return;
       r.same_number_as = others;
@@ -90,6 +93,29 @@
     for (var i = 0; i < pairs.length; i++) s = s.split(pairs[i][0]).join(pairs[i][1]);
     return s;
   }
+
+  // 法人の種類(Python の LEGAL_FORMS と同じ。0.3.11)。名前の頭と終わりの法人の種類だけを除いて比べる。長い語から先に
+  var LEGAL_FORMS = ["株式会社", "有限会社", "合同会社", "合資会社", "合名会社", "一般社団法人", "一般財団法人", "公益社団法人", "公益財団法人",
+    "特定非営利活動法人", "npo法人", "医療法人社団", "医療法人財団", "医療法人", "社会福祉法人", "学校法人", "宗教法人",
+    "税理士法人", "弁護士法人", "司法書士法人", "行政書士法人", "社会保険労務士法人", "監査法人", "農事組合法人",
+    "(資)", "(名)", "(一社)", "(一財)", "(公社)", "(公財)", "(特非)", "(医)", "(福)", "(学)", "(宗)", "(税)", "(社)", "(財)"]
+    .filter(function (f, i, a) { return a.indexOf(f) === i; })
+    .sort(function (x, y) { return y.length - x.length || (x < y ? -1 : (x > y ? 1 : 0)); });
+
+  function coreName(s) {
+    var n = normName(s).toLowerCase(), changed = true;
+    while (changed && n) {
+      changed = false;
+      for (var i = 0; i < LEGAL_FORMS.length; i++) {
+        var f = LEGAL_FORMS[i];
+        if (n.length > f.length && n.slice(0, f.length) === f) { n = n.slice(f.length); changed = true; break; }
+        if (n.length > f.length && n.slice(-f.length) === f) { n = n.slice(0, -f.length); changed = true; break; }
+      }
+    }
+    return LEGAL_FORMS.indexOf(n) >= 0 ? "" : n;
+  }
+
+  function sameKey(s) { return coreName(s) || normName(s); }
 
   function get(rec, keys) {
     for (var i = 0; i < keys.length; i++) {
@@ -462,6 +488,41 @@
     return ds.length ? ds[0] : "";
   }
 
+  // 取引先の名前を公表の名称・屋号・通称と比べる(Python の _match_name と同じ。0.3.10)
+  var NO_NAME_NOTE = "公表データに名称がありません(個人事業者はダウンロードデータで氏名が空)。名称は目で確かめてください";
+  function matchName(item) {
+    var name = item.name, pub = item.public_name;
+    var others = [["屋号", item.trade_name], ["通称・旧姓", item.popular_name]].filter(function (x) { return x[1]; });
+    if (!name) {
+      if (!pub && !others.length) item.notes.push(NO_NAME_NOTE);
+      return;
+    }
+    var mine = normName(name);
+    if (pub && normName(pub) === mine) { item.name_match = true; return; }
+    var hit = null;
+    for (var i = 0; i < others.length; i++) if (normName(others[i][1]) === mine) { hit = others[i]; break; }
+    if (hit) { item.name_match = true; item.notes.push("公表の" + hit[0] + "「" + hit[1] + "」と一致しました"); return; }
+    // 法人の種類の書き方だけが違うなら同じ相手(Python と同じ。0.3.11)
+    var core = coreName(name), cands = (pub ? [["名称", pub]] : []).concat(others);
+    hit = null;
+    for (var j = 0; j < cands.length; j++) if (core && coreName(cands[j][1]) === core) { hit = cands[j]; break; }
+    if (hit) {
+      item.name_match = true;
+      item.notes.push("公表の" + hit[0] + "「" + hit[1] + "」と、法人の種類(株式会社など)の書き方だけが違います。同じ相手として扱いました");
+      return;
+    }
+    var shown = others.map(function (x) { return "・" + x[0] + "「" + x[1] + "」"; }).join("");
+    if (pub) {
+      item.name_match = false;
+      item.notes.push("公表の名称は「" + pub + "」" + shown + "です。取引先の名前と違います(番号の取り違えか名称の変更)");
+    } else if (others.length) {
+      item.notes.push("公表データに氏名はありませんが、" + shown.slice(1) + "が載っています。取引先の名前と違うので、" +
+        "番号の取り違えでないか一度だけ目で確かめてください(一覧に氏名で入れているなら問題ありません)");
+    } else {
+      item.notes.push(NO_NAME_NOTE);
+    }
+  }
+
   function checkPartners(partners, records, on, limit) {
     on = toDate(on) || today();
     var results = [], skipped = 0;
@@ -470,7 +531,7 @@
       var nr = normalizeRegno(p.registration_number), num = nr[0];
       var item = { name: p.name || "", input: p.registration_number || "", number: num, date: p.date || "",
         notes: (p.notes || []).concat(nr[1]),
-        status: null, public_name: "", name_match: null, registration_date: "", disposal_date: "", expire_date: "", update_date: "", kind: "", deduction_rate: null };
+        status: null, public_name: "", name_match: null, registration_date: "", disposal_date: "", expire_date: "", update_date: "", kind: "", deduction_rate: null, trade_name: "", popular_name: "" };
       if (blank(p.registration_number)) {
         // 登録番号の欄が空 = 登録のない相手として持っている取引先(Python の check_partners と同じ。0.3.8)
         item.status = "no_number";
@@ -516,12 +577,9 @@
           var ends = upcomingEnd(rec, on);
           if (ends) { item.ends_on = ends[0]; item.ends_as = ends[1]; item.notes.push(endingNote(ends[0], ends[1])); }
         }
-        if (item.public_name && item.name) {
-          item.name_match = normName(item.public_name) === normName(item.name);
-          if (!item.name_match) item.notes.push("公表の名称は「" + item.public_name + "」です。取引先の名前と違います(番号の取り違えか名称の変更)");
-        } else if (!item.public_name) {
-          item.notes.push("公表データに名称がありません(個人事業者はダウンロードデータで氏名が空)。名称は目で確かめてください");
-        }
+        item.trade_name = rec.tradeName || "";
+        item.popular_name = rec.popularName || "";
+        matchName(item);
       }
       item.status_ja = STATUS_JA[item.status];
       results.push(item);
@@ -553,7 +611,7 @@
     var a = index(oldRows), b = index(rowsOf(cur)), changes = [];
     // 鍵が合わなかった行どうしで、登録番号が同じで名前の書き方だけ違う・取引日だけ動いた行は同じ取引先として比べる
     // (Python の diff_results と同じ。会計ソフトの「取引年月日」が毎月変わっても「外れた」「追加」と届かない。0.3.5)
-    function samePartner(r) { return r.number ? r.number + "\u0000" + normName(r.name) : null; }
+    function samePartner(r) { return r.number ? r.number + "\u0000" + sameKey(r.name) : null; }
     function byDate(m) { return function (x, y) { var p = String(m[x].date || ""), q = String(m[y].date || ""); return p < q ? -1 : (p > q ? 1 : 0); }; }
     var spare = {}, paired = {}, used = {};
     Object.keys(a).filter(function (k) { return !b[k]; }).sort(byDate(a)).forEach(function (k) {
@@ -597,6 +655,10 @@
       }
       // 今回の名称が空なのは「載っていない」(個人事業者の氏名はダウンロードデータに無い)。名称の変更とは言わない
       if (o.public_name && r.public_name && o.public_name !== r.public_name) changes.push({ kind: "name", name: r.name, number: r.number, before: o.public_name, now: r.public_name });
+      // 屋号・通称の変更(0.3.10)。0.3.9 までの結果には欄が無いので、版を上げた日に「変わった」と言わない
+      ["trade_name", "popular_name"].forEach(function (key) {
+        if (o[key] && r[key] && normName(o[key]) !== normName(r[key])) changes.push({ kind: key, name: r.name, number: r.number, before: o[key], now: r[key] });
+      });
     });
     Object.keys(a).forEach(function (k) {
       if (!b[k] && !used[k]) { var o = a[k]; changes.push({ kind: "removed", name: o.name, number: o.number, before: STATUS_JA[o.status] || o.status }); }
