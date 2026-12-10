@@ -105,6 +105,9 @@
     Object.keys(IW.STATUS_JA).forEach(function (k) {
       if (res.summary[k]) sm.appendChild(el("span", IW.STATUS_JA[k] + " " + res.summary[k], "pill"));
     });
+    // Excel で崩れた登録番号(0.3.13)は、一覧の書き出し方の問題として1回だけ知らせる
+    var broken = res.results.filter(function (r) { return r.excel_damaged; }).length;
+    if (broken) sm.appendChild(el("span", "登録番号が Excel で崩れた行 " + broken + " 件(列を「文字列」にして書き出し直してください)", "pill alert"));
     var tb = $("rows"); tb.textContent = "";
     res.results.forEach(function (r) {
       var tr = el("tr", null, r.alert ? "alert" : "okrow");
