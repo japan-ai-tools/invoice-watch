@@ -49,6 +49,13 @@ def format_text(res):
             kind = kinds.get((c.get("number"), c.get("name")), "")
             out.append(f"  - {_who(c.get('name'), c.get('number'), kind)}: {_CHANGE.get(c.get('kind'), lambda c: str(c))(c)}")
     alerts = [r for r in rows if r.get("alert")]
+    # Excel で崩れた登録番号(0.3.13)。1行ずつの注意の前に、一覧の書き出し方の問題として1回だけ知らせる
+    broken = [r for r in rows if r.get("excel_damaged")]
+    if broken:
+        out.append("")
+        out.append(f"■ 登録番号が Excel で崩れています: {len(broken)}件(1.23457E+12 のような指数の形)")
+        out.append("  下の桁が失われていて、どの取引先の番号か確かめられません。会計ソフトから書き出し直すか、")
+        out.append("  Excel で登録番号の列を「文字列」にしてから入れ直してください(番号の頭に T を付けると崩れません)")
     out.append("")
     out.append(f"■ 要確認: {len(alerts)}件")
     for r in alerts:
