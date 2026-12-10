@@ -51,11 +51,47 @@
     return 9 - (s % 9);
   }
 
+  // Excel で崩れた登録番号(0.3.13。Python の normalize_regno と同じ)。小数の形・桁区切り・13桁が残る指数の形は戻し、
+  // 桁が失われた指数の形(1.23457E+12)は理由と直し方を出す
+  var EXCEL_EXP_NOTE = "Excel が登録番号を数値として扱い、指数の形(1.23457E+12 など)に変えたため下の桁が失われています。" +
+    "会計ソフトから書き出し直すか、Excel で列を「文字列」にしてから番号を入れ直してください(番号の頭に T を付けておくと崩れません)";
+  var EXCEL_EXP = /^T?([0-9])(?:[.,]([0-9]*))?E\+?([0-9]{1,3})$/i;
+  var EXCEL_DEC = /^(T?[0-9]{13})[.,]0+$/;
+  var EXCEL_COMMA = /^T?[0-9]{1,3}(?:,[0-9]{3})+$/;
+
+  function fromExcel(n) {
+    var m = EXCEL_DEC.exec(n);
+    if (m) return [m[1], "Excel の小数の形(末尾の .0)を除きました"];
+    if (EXCEL_COMMA.test(n) && n.replace(/,/g, "").replace(/^T/, "").length === 13) {
+      return [n.replace(/,/g, ""), "Excel の桁区切りのカンマを除きました"];
+    }
+    m = EXCEL_EXP.exec(n);
+    if (m && Number(m[3]) === 12) {
+      var raw = m[1] + (m[2] || "");
+      if (raw.length > 13 && raw.slice(13).replace(/0/g, "") === "") raw = raw.slice(0, 13);
+      if (raw.length === 13) return [raw, null];
+    }
+    return [null, null];
+  }
+
+  function isExcelDamaged(value) {
+    if (value == null) return false;
+    var n = nfkc(value).replace(/\s/g, "");
+    return EXCEL_EXP.test(n) && normalizeRegno(value)[0] === null;
+  }
+
   function normalizeRegno(value) {
     var notes = [];
     if (value == null || String(value).trim() === "") return [null, ["登録番号がありません"]];
     var n = nfkc(value).replace(/[\s\-‐−ー―]/g, "");
     if (n.charAt(0) === "t") n = "T" + n.slice(1);
+    if (EXCEL_DEC.test(n) || EXCEL_EXP.test(n) || EXCEL_COMMA.test(n)) {
+      var fx = fromExcel(n);
+      if (fx[0] === null && EXCEL_EXP.test(n)) return [null, [EXCEL_EXP_NOTE + "(入力: " + value + ")"]];
+      if (fx[0] === null) return [null, ["登録番号は「T+13桁の数字」です(入力: " + value + ")"]];
+      notes.push(fx[1] || ("Excel の指数の形(" + value + ")から 13桁を戻しました。会計ソフトの番号と同じか一度だけ確かめてください"));
+      n = fx[0].charAt(0) === "T" ? fx[0] : "T" + fx[0];
+    }
     if (/^\d{13}$/.test(n)) { n = "T" + n; notes.push("先頭の T を補いました"); }
     if (!/^T\d{13}$/.test(n)) return [null, ["登録番号は「T+13桁の数字」です(入力: " + value + ")"]];
     if (n !== String(value) && notes.length === 0) notes.push(n + " に整えました");
@@ -67,18 +103,22 @@
 
   // 一覧の中で同じ登録番号が別の名前の取引先にも使われていれば印を付ける(0.3.3。Python の _mark_same_number と同じ)
   function markSameNumber(results) {
-    var names = new Map();
+    var names = new Map(), sure = new Map();
     results.forEach(function (r) {
       var nm = sameKey(r.name);
       if (!r.number || !nm) return;
       if (!names.has(r.number)) names.set(r.number, new Map());
       if (!names.get(r.number).has(nm)) names.get(r.number).set(nm, r.name);
+      // 公表の名称・屋号・通称で名前を確かめられた行か(0.3.12)
+      var k = r.number + "\u0000" + nm;
+      sure.set(k, (sure.has(k) ? sure.get(k) : true) && r.name_match === true);
     });
     results.forEach(function (r) {
       var seen = names.get(r.number);
       if (!seen || seen.size < 2) return;
       var mine = sameKey(r.name), others = [];
-      seen.forEach(function (v, k) { if (k !== mine) others.push(v); });
+      var meSure = sure.get(r.number + "\u0000" + mine) === true;
+      seen.forEach(function (v, k) { if (k !== mine && !(meSure && sure.get(r.number + "\u0000" + k) === true)) others.push(v); });
       if (!mine || !others.length) return;
       r.same_number_as = others;
       r.notes.push("一覧の中で同じ登録番号が「" + others.join("」「") + "」にも使われています。" +
@@ -116,6 +156,61 @@
   }
 
   function sameKey(s) { return coreName(s) || normName(s); }
+
+  // 敬称と、屋号・氏名を並べるときの区切り(Python の HONORIFICS・_combined_hit と同じ。0.3.12)
+  var HONORIFICS = ["御中", "さま", "様", "殿"];
+  var SEPARATORS = /[()\[\]{}「」『』【】〔〕<>\/|\\]/g;
+  function withoutHonorific(n) {
+    for (var i = 0; i < HONORIFICS.length; i++) {
+      var h = HONORIFICS[i];
+      if (n.length > h.length && n.slice(-h.length) === h) return n.slice(0, -h.length);
+    }
+    return n;
+  }
+  function nameParts(name) {
+    return withoutHonorific(normName(name)).split(SEPARATORS).filter(function (x) { return x; });
+  }
+  function combinedHit(name, pub, others) {
+    var vals = (pub ? [["名称", pub]] : []).concat(others);
+    if (!vals.length) return null;
+    var keys = new Map();
+    vals.forEach(function (lv) {
+      var ks = [normName(lv[1]), coreName(lv[1])];
+      ks.forEach(function (k, i) {
+        if (!k || (i === 1 && k === ks[0])) return;
+        var kk = k.replace(SEPARATORS, "");
+        if (!keys.has(kk)) keys.set(kk, lv);
+      });
+    });
+    var parts = nameParts(name), flat = parts.join("");
+    var mine = withoutHonorific(normName(name));
+    if (mine !== normName(name)) {
+      var cand = [normName(mine), coreName(mine)];
+      for (var c = 0; c < cand.length; c++) {
+        var kc = cand[c] ? cand[c].replace(SEPARATORS, "") : "";
+        if (kc && keys.has(kc)) { var lv = keys.get(kc); return "敬称(様・御中など)を除くと公表の" + lv[0] + "「" + lv[1] + "」と一致しました"; }
+      }
+    }
+    var items = [];
+    keys.forEach(function (v, k) { items.push([k, v]); });
+    for (var a = 0; a < items.length; a++) {
+      for (var b = 0; b < items.length; b++) {
+        var A = items[a], B = items[b];
+        if (A[1][0] !== B[1][0] && flat === A[0] + B[0]) {
+          return "公表の" + A[1][0] + "「" + A[1][1] + "」と" + B[1][0] + "「" + B[1][1] + "」を並べた名前と一致しました";
+        }
+      }
+    }
+    if (!pub && parts.length >= 2) {
+      for (var p = 0; p < parts.length; p++) {
+        if (keys.has(parts[p])) {
+          var hv = keys.get(parts[p]);
+          return "公表の" + hv[0] + "「" + hv[1] + "」と一致しました(かっこの中・外のもう片方は公表データに氏名が無いため確かめていません)";
+        }
+      }
+    }
+    return null;
+  }
 
   function get(rec, keys) {
     for (var i = 0; i < keys.length; i++) {
@@ -511,6 +606,9 @@
       item.notes.push("公表の" + hit[0] + "「" + hit[1] + "」と、法人の種類(株式会社など)の書き方だけが違います。同じ相手として扱いました");
       return;
     }
+    // 敬称つき・屋号と氏名を並べた名前(Python と同じ。0.3.12)
+    var comb = combinedHit(name, pub, others);
+    if (comb) { item.name_match = true; item.notes.push(comb); return; }
     var shown = others.map(function (x) { return "・" + x[0] + "「" + x[1] + "」"; }).join("");
     if (pub) {
       item.name_match = false;
@@ -545,7 +643,10 @@
           item.date_unreadable = true;
           item.notes.push("取引日「" + p.date + "」が読めません。取引日を直すと、その日の経過措置の割合を出します");
         }
-      } else if (!num) item.status = "bad_number";
+      } else if (!num) {
+        item.status = "bad_number";
+        if (isExcelDamaged(p.registration_number)) item.excel_damaged = true;
+      }
       else if (!records[num]) item.status = "not_found";
       else {
         var pd = toDate(p.date), day = pd || on;
@@ -611,7 +712,11 @@
     var a = index(oldRows), b = index(rowsOf(cur)), changes = [];
     // 鍵が合わなかった行どうしで、登録番号が同じで名前の書き方だけ違う・取引日だけ動いた行は同じ取引先として比べる
     // (Python の diff_results と同じ。会計ソフトの「取引年月日」が毎月変わっても「外れた」「追加」と届かない。0.3.5)
-    function samePartner(r) { return r.number ? r.number + "\u0000" + sameKey(r.name) : null; }
+    // 名前を公表の名称・屋号・通称で確かめられた行は、同じ番号なら氏名→屋号に書き直しても同じ取引先(0.3.12)
+    function samePartner(r) {
+      if (!r.number) return null;
+      return r.number + "\u0000" + (r.name_match === true ? "\u0000confirmed" : sameKey(r.name));
+    }
     function byDate(m) { return function (x, y) { var p = String(m[x].date || ""), q = String(m[y].date || ""); return p < q ? -1 : (p > q ? 1 : 0); }; }
     var spare = {}, paired = {}, used = {};
     Object.keys(a).filter(function (k) { return !b[k]; }).sort(byDate(a)).forEach(function (k) {
@@ -688,7 +793,7 @@
   }
 
   var api = { decodeBytes: decodeBytes, toDate: toDate, ATTRIBUTION_API: ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD: ATTRIBUTION_DOWNLOAD, FREE_LIMIT: FREE_LIMIT,
-    STATUS_JA: STATUS_JA, normalizeRegno: normalizeRegno, loadPublicRecords: loadPublicRecords,
+    STATUS_JA: STATUS_JA, normalizeRegno: normalizeRegno, isExcelDamaged: isExcelDamaged, loadPublicRecords: loadPublicRecords,
     loadPartnersCsv: loadPartnersCsv, readPartnersCsv: readPartnersCsv, describeColumns: describeColumns, checkPartners: checkPartners, diffResults: diffResults,
     resultsToCsv: resultsToCsv, parseCsv: parseCsv, mergeRecords: mergeRecords, countRecords: countRecords,
     readDownloadZip: readDownloadZip, loadPublicRecordsBytes: loadPublicRecordsBytes, DOWNLOAD_COLUMNS: DOWNLOAD_COLUMNS };
