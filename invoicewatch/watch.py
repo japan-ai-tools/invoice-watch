@@ -100,6 +100,43 @@ def corporate_check_digit(base12):
     return 9 - s % 9
 
 
+# Excel で崩れた登録番号(0.3.13)。T の無い13桁の番号を Excel で開くと数値として扱われ、CSV に保存し直すと
+# 「1.23457E+12」(指数の形・下の桁が失われる)や「1234567890123.0」(小数の形)になる。前の版はどちらも
+# 「T+13桁の数字です」の形の誤りとだけ出し、なぜ崩れたか・どう直すかが分からなかった。小数の形と、13桁が
+# 全部残っている指数の形は番号に戻し、桁が失われた指数の形は理由と直し方を出す(番号を推し量って埋めない)
+EXCEL_EXP_NOTE = ("Excel が登録番号を数値として扱い、指数の形(1.23457E+12 など)に変えたため下の桁が失われています。"
+                  "会計ソフトから書き出し直すか、Excel で列を「文字列」にしてから番号を入れ直してください"
+                  "(番号の頭に T を付けておくと崩れません)")
+_EXCEL_EXP = re.compile(r"T?([0-9])(?:[.,]([0-9]*))?E\+?([0-9]{1,3})", re.I)
+_EXCEL_DEC = re.compile(r"(T?[0-9]{13})[.,]0+")
+_EXCEL_COMMA = re.compile(r"T?[0-9]{1,3}(?:,[0-9]{3})+")
+
+
+def is_excel_damaged(value):
+    """登録番号の欄が Excel の指数の形で、番号に戻せないか(0.3.13)"""
+    if value is None:
+        return False
+    n = re.sub(r"\s", "", unicodedata.normalize("NFKC", str(value)))
+    return bool(_EXCEL_EXP.fullmatch(n)) and normalize_regno(value)[0] is None
+
+
+def _from_excel(n):
+    """Excel の小数の形・桁区切りの形・指数の形を番号に戻す。返り値 (戻した13桁 or None, 注意 or None)"""
+    m = _EXCEL_DEC.fullmatch(n)
+    if m:
+        return m.group(1), "Excel の小数の形(末尾の .0)を除きました"
+    if _EXCEL_COMMA.fullmatch(n) and len(n.replace(",", "").lstrip("T")) == 13:
+        return n.replace(",", ""), "Excel の桁区切りのカンマを除きました"
+    m = _EXCEL_EXP.fullmatch(n)
+    if m and int(m.group(3)) == 12:
+        raw = m.group(1) + (m.group(2) or "")
+        if len(raw) > 13 and not raw[13:].strip("0"):
+            raw = raw[:13]
+        if len(raw) == 13:
+            return raw, None
+    return None, None
+
+
 def normalize_regno(value):
     """'T' + 13桁に整える。返り値 (整えた番号 or None, 注意の一覧)。"""
     notes = []
@@ -109,6 +146,17 @@ def normalize_regno(value):
     n = re.sub(r"[\s\-‐−ー―]", "", n)
     if n[:1] == "t":
         n = "T" + n[1:]
+    if _EXCEL_DEC.fullmatch(n) or _EXCEL_EXP.fullmatch(n) or _EXCEL_COMMA.fullmatch(n):
+        back, note = _from_excel(n)
+        m = _EXCEL_EXP.fullmatch(n)
+        if back is None and m:
+            return None, [f"{EXCEL_EXP_NOTE}(入力: {value})"]
+        if back is None:
+            return None, [f"登録番号は「T+13桁の数字」です(入力: {value})"]
+        if note is None:
+            note = f"Excel の指数の形({value})から 13桁を戻しました。会計ソフトの番号と同じか一度だけ確かめてください"
+        notes.append(note)
+        n = back if back.startswith("T") else "T" + back
     if re.fullmatch(r"[0-9]{13}", n):
         n = "T" + n
         notes.append("先頭の T を補いました")
@@ -161,6 +209,64 @@ def _core_name(s):
 def _same_key(s):
     """一覧の中・前回と今回で同じ取引先かを見る鍵。法人の種類の書き方だけの違いは同じ(0.3.11)"""
     return _core_name(s) or _norm_name(s)
+
+
+# 敬称と、屋号・氏名を並べるときの区切り(0.3.12)。会計ソフトの取引先の名前は「見本商事株式会社 御中」「山田太郎様」の
+# ように敬称つきで入っていたり、個人事業者を「山田工務店(山田太郎)」「山田工務店 山田太郎」のように屋号と氏名を並べて
+# 入れていたりする。前の版はこれを名前の食い違い(要確認)にしていた。敬称は名前の終わりだけを除き、名前そのものは
+# 書き換えない(「焼肉御殿」の「殿」を除かないよう、比べる時だけ・合わなければ元の名前で判定する)
+HONORIFICS = ("御中", "さま", "様", "殿")
+_SEPARATORS = re.compile(r"[()\[\]{}「」『』【】〔〕<>/|\\]")
+
+
+def _without_honorific(n):
+    for h in HONORIFICS:
+        if len(n) > len(h) and n.endswith(h):
+            return n[:-len(h)]
+    return n
+
+
+def _parts(name):
+    """屋号と氏名を並べた名前を部分に分ける。かっこ・スラッシュで分け、空の部分は捨てる"""
+    n = _without_honorific(_norm_name(name))
+    return [x for x in _SEPARATORS.split(n) if x]
+
+
+def _combined_hit(name, pub, others):
+    """名前が 公表の名称・屋号・通称 を並べた物(順は問わない・区切りはかっこ・スラッシュ・空白)か、敬称を除くと
+    どれかと一致するかを見る(0.3.12)。返り値: (説明, 確かめた全部か) または None"""
+    vals = [("名称", pub)] if pub else []
+    vals += others
+    if not vals:
+        return None
+    keys = {}
+    for lbl, v in vals:
+        ks = [_norm_name(v), _core_name(v)]
+        for i, k in enumerate(ks):
+            if k and not (i == 1 and k == ks[0]):
+                keys.setdefault(_SEPARATORS.sub("", k), (lbl, v))
+    flat = "".join(_parts(name))
+    mine = _without_honorific(_norm_name(name))
+    if mine != _norm_name(name):
+        for k in (_norm_name(mine), _core_name(mine)):
+            if k and _SEPARATORS.sub("", k) in keys:
+                lbl, v = keys[_SEPARATORS.sub("", k)]
+                return f"敬称(様・御中など)を除くと公表の{lbl}「{v}」と一致しました", True
+    # 2つを並べた名前(「山田工務店山田太郎」「山田太郎(山田工務店)」)
+    items = list(keys.items())
+    for ka, (la, va) in items:
+        for kb, (lb, vb) in items:
+            if la != lb and flat == ka + kb:
+                return f"公表の{la}「{va}」と{lb}「{vb}」を並べた名前と一致しました", True
+    # 公表データに氏名が無い個人事業者で、かっこの外か中が屋号・通称と合う(氏名の部分は確かめられない)
+    parts = _parts(name)
+    if not pub and len(parts) >= 2:
+        for x in parts:
+            if x in keys:
+                lbl, v = keys[x]
+                return (f"公表の{lbl}「{v}」と一致しました(かっこの中・外のもう片方は公表データに氏名が無いため"
+                        "確かめていません)"), True
+    return None
 
 
 def _get(rec, keys):
@@ -543,6 +649,12 @@ def _match_name(item):
         item["name_match"] = True
         item["notes"].append(f"公表の{hit[0]}「{hit[1]}」と、法人の種類(株式会社など)の書き方だけが違います。同じ相手として扱いました")
         return
+    # 敬称つき・屋号と氏名を並べた名前(0.3.12)
+    hit = _combined_hit(name, pub, others)
+    if hit:
+        item["name_match"] = True
+        item["notes"].append(hit[0])
+        return
     shown = "".join(f"・{lbl}「{v}」" for lbl, v in others)
     if pub:
         item["name_match"] = False
@@ -587,6 +699,8 @@ def check_partners(partners, records, on=None, limit=None):
                 item["notes"].append(f"取引日「{p.get('date')}」が読めません。取引日を直すと、その日の経過措置の割合を出します")
         elif not num:
             item["status"] = "bad_number"
+            if is_excel_damaged(p.get("registration_number")):
+                item["excel_damaged"] = True
         elif num not in records:
             item["status"] = "not_found"
         else:
@@ -644,17 +758,23 @@ def _mark_same_number(results):
     番号を写し間違えると、別の取引先の番号でも公表データでは「登録中」と出てしまう。法人なら公表の名称との食い違いで
     気づけるが、個人事業者はダウンロードデータで氏名が空なので、一覧の中の重なりが ほぼ唯一の手がかりになる。
     名前は _same_key でそろえて比べる(「(株)見本」「株式会社見本」「見本」は同じ。0.3.11)。同じ名前で取引日だけ違う行は印を付けない"""
-    names = {}
+    names, sure = {}, {}
     for r in results:
         nm = _same_key(r.get("name"))
         if r.get("number") and nm:
             names.setdefault(r["number"], {}).setdefault(nm, r.get("name"))
+            # 公表の名称・屋号・通称で名前を確かめられた行か(同じ名前の行が全部そうなら True)。0.3.12
+            k = (r["number"], nm)
+            sure[k] = sure.get(k, True) and r.get("name_match") is True
     for r in results:
         seen = names.get(r.get("number")) or {}
         if len(seen) < 2:
             continue
         mine = _same_key(r.get("name"))
-        others = [v for k, v in seen.items() if k != mine]
+        # どちらの名前も同じ番号の公表の名称・屋号・通称で確かめられたなら、同じ相手の別の呼び名(「山田太郎」と
+        # 屋号「山田工務店」)なので印を付けない(0.3.12)
+        me_sure = sure.get((r.get("number"), mine), False)
+        others = [v for k, v in seen.items() if k != mine and not (me_sure and sure.get((r.get("number"), k)))]
         if not mine or not others:
             continue
         r["same_number_as"] = others
@@ -680,8 +800,11 @@ def diff_results(prev, cur):
     # 鍵が合わなかった行どうしで、登録番号が同じで名前の書き方だけが違う(「(株)見本」→「株式会社見本」)か、
     # 取引日だけが動いた(会計ソフトの書き出しの「取引年月日」は最後の取引の日で毎月変わる)行は、同じ取引先として比べる。
     # そうしないと、何も変わっていない取引先が「一覧から外れた」「一覧に追加」の2行で毎回届いてしまう(0.3.5)
+    # 名前を公表の名称・屋号・通称で確かめられた行は、同じ番号なら一覧の名前を氏名→屋号に書き直しても同じ取引先(0.3.12)
     def same_partner(r):
-        return (r.get("number"), _same_key(r.get("name"))) if r.get("number") else None
+        if not r.get("number"):
+            return None
+        return (r.get("number"), "\0confirmed") if r.get("name_match") is True else (r.get("number"), _same_key(r.get("name")))
 
     # 0.3.7 までの結果では、登録番号の欄が空の行は「形の誤り」(bad_number)だった。版を上げた日に
     # 「形の誤り → 登録番号なし」と全部の行が届かないよう、同じ状態として比べる(0.3.8)
