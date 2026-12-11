@@ -1,4 +1,4 @@
-"""python -m invoicewatch 取引先.csv 公表データ [公表データ ...] [--source download|api] [--prev 前回.json | --state 見張り.json]
+"""python -m invoicewatch 取引先.csv(または 取引先.xlsx) 公表データ [公表データ ...] [--source download|api] [--prev 前回.json | --state 見張り.json]
                         [--date 2026-11-11] [--out 今回.json] [--text] [--changes-csv 変わった取引先.csv]
                         [--max-age 7] [--log 確認の記録.csv]
 python -m invoicewatch --demo   # 見本のデータで「前回から変わった取引先だけ」が出る所を見る(何も用意しなくてよい)
@@ -26,12 +26,12 @@ from .report import format_text
 
 from .watch import (ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD, changes_to_csv, check_log_header, check_partners, count_records, decode_text, diff_results,
                     freshness, load_partners_csv, load_public_records, log_rows_csv, merge_records)
-from .watch import describe_columns, read_partners_csv
+from .watch import describe_columns, read_partners_file
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="invoicewatch", description="取引先の登録番号を国税庁の公表データと照らす(通信しない)")
-    ap.add_argument("partners", nargs="?")
+    ap.add_argument("partners", nargs="?", help="取引先の一覧(CSV か Excel の .xlsx。.xlsx は最初のシートを読む)")
     ap.add_argument("records", nargs="*", help="公表データ(ダウンロードの ZIP・CSV、Web-API の JSON)か、それを置いたフォルダ。古い順")
     ap.add_argument("--source", choices=("download", "api"), default="download",
                     help="公表データの出どころ(取得元の表示が変わる)。既定は download(公表サイトのダウンロード)")
@@ -49,7 +49,7 @@ def main(argv=None):
     if a.demo:
         return demo()
     if not a.partners or not a.records:
-        ap.error("取引先の CSV と公表データを渡してください(まず試すなら python -m invoicewatch --demo)")
+        ap.error("取引先の一覧(CSV か .xlsx)と公表データを渡してください(まず試すなら python -m invoicewatch --demo)")
     if a.prev and a.state:
         ap.error("--prev と --state は どちらか1つにしてください")
     if a.changes_csv and not (a.prev or a.state):
@@ -61,7 +61,7 @@ def main(argv=None):
             lp = Path(a.log)
             log_data = lp.read_bytes() if lp.exists() else b""
             check_log_header(log_data)
-        pinfo = read_partners_csv(decode_text(Path(a.partners).read_bytes()))
+        pinfo = read_partners_file(Path(a.partners).read_bytes())
         partners = pinfo["partners"]
         if describe_columns(pinfo):
             print("invoicewatch: " + describe_columns(pinfo), file=sys.stderr)
