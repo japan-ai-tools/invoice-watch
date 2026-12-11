@@ -58,7 +58,18 @@
     rd.onload = function () { cb(IW.decodeBytes(rd.result)); };
     rd.readAsArrayBuffer(f);
   }
-  $("partnersFile").addEventListener("change", function () { readFile(this, function (s) { $("partnersText").value = s; }); });
+  // 取引先の一覧: CSV か、Excel のまま(.xlsx の最初のシート。0.3.14)。.xlsx は端末の中で CSV の文字にして下の欄に入れる
+  var partnersSheet = null, partnersFromFile = "";
+  $("partnersFile").addEventListener("change", function () {
+    var f = this.files && this.files[0];
+    if (!f) return;
+    partnersSheet = null;
+    f.arrayBuffer().then(IW.partnersFileText).then(function (r) {
+      $("partnersText").value = r.text; partnersFromFile = r.text;
+      partnersSheet = r.sheet !== undefined ? { sheet: r.sheet, sheets: r.sheets } : null;
+      $("msg").textContent = partnersSheet ? "Excel のシート「" + r.sheet + "」を読みました" + (r.sheets > 1 ? "(シート " + r.sheets + "つのうち最初のシート)" : "") : "";
+    }).catch(function (e) { $("msg").textContent = f.name + ": " + (e.message || e); });
+  });
   // 公表データのファイル(ZIP・見出しの無いダウンロード CSV・JSON・見出しつき CSV)。複数を選ぶと全件の上に差分を重ねる
   var fileRecords = null, fileNote = "";
   function fileOrder(a, b) {
@@ -142,6 +153,7 @@
     $("msg").textContent = "";
     try {
       var pinfo = IW.readPartnersCsv($("partnersText").value);
+      if (partnersSheet && $("partnersText").value === partnersFromFile) { pinfo.sheet = partnersSheet.sheet; pinfo.sheets = partnersSheet.sheets; }
       var partners = pinfo.partners;
       if (!partners.length) throw new Error("取引先の一覧が空です(1行目は見出し: 名前,登録番号,取引日)");
       if (!$("recordsText").value.trim()) throw new Error("国税庁の公表データを入れてください");
