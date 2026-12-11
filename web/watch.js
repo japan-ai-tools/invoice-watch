@@ -408,6 +408,219 @@
     });
   }
 
+  // ---- Excel のまま(.xlsx)の取引先の一覧(0.3.14)。Python の read_xlsx_rows と同じ答え。通信しない ----
+  var XLSX_DATE_IDS = {};
+  [[14, 22], [27, 36], [50, 58]].forEach(function (r) { for (var i = r[0]; i <= r[1]; i++) XLSX_DATE_IDS[i] = true; });
+  var XLSX_OLD_NOTE = "古い Excel の形(.xls)か、パスワードのかかった Excel のファイルは読めません。" +
+    "Excel で「名前を付けて保存」→「Excel ブック(.xlsx)」か「CSV UTF-8」で保存し直してください";
+  function xmlUnescape(s) {
+    return String(s || "").replace(/&(#x[0-9a-fA-F]+|#[0-9]+|lt|gt|amp|quot|apos);/g, function (m, e) {
+      if (e[0] === "#") return String.fromCodePoint(e[1] === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
+      return { lt: "<", gt: ">", amp: "&", quot: "\"", apos: "'" }[e];
+    });
+  }
+  function ooxmlText(s) { return String(s || "").replace(/_x([0-9A-Fa-f]{4})_/g, function (m, h) { return String.fromCharCode(parseInt(h, 16)); }); }
+  function xmlAttrs(s) {
+    var o = {}, re = /([\w:.-]+)\s*=\s*("([^"]*)"|'([^']*)')/g, m;
+    while ((m = re.exec(s || ""))) { var k = m[1].replace(/^.*:/, ""); o[k] = xmlUnescape(m[3] !== undefined ? m[3] : m[4]); }
+    return o;
+  }
+  // <t> の文字を全部つなぐ。ふりがな(rPh)は除く
+  function siText(inner) {
+    var s = String(inner || "").replace(/<(?:\w+:)?rPh\b[\s\S]*?<\/(?:\w+:)?rPh>/g, "").replace(/<(?:\w+:)?phoneticPr\b[^>]*\/>/g, "");
+    var out = "", re = /<(?:\w+:)?t(?:\s[^>]*)?(?:\/>|>([\s\S]*?)<\/(?:\w+:)?t>)/g, m;
+    while ((m = re.exec(s))) out += xmlUnescape(m[1] || "");
+    return ooxmlText(out);
+  }
+  function dateFormat(code) {
+    var c = String(code || "").replace(/"[^"]*"|\[[^\]]*\]|\\./g, "").toLowerCase();
+    if (/[ydeg]/.test(c)) return true;
+    return c.indexOf("m") >= 0 && c.indexOf("h") < 0 && c.indexOf("s") < 0;
+  }
+  function colIndex(ref) {
+    var m = /^([A-Za-z]+)/.exec(ref || "");
+    if (!m) return null;
+    var n = 0;
+    m[1].toUpperCase().split("").forEach(function (ch) { n = n * 26 + (ch.charCodeAt(0) - 64); });
+    return n - 1;
+  }
+  // 数値の升を文字に(Python の _number_text と同じ)。整数は指数を使わず全部の桁
+  function numberText(v, asDate, base) {
+    var s = String(v || "").trim();
+    var m = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(s);
+    if (!s || !m || (m[2] === "" && (m[3] || "") === "")) return v || "";
+    var digits = (m[2] || "") + (m[3] || ""), point = (m[2] || "").length + (m[4] ? parseInt(m[4], 10) : 0);
+    digits = digits.replace(/^0+/, function (z) { point -= z.length; return ""; });
+    if (!digits) return "0";
+    var neg = m[1] === "-";
+    if (asDate && !neg) {
+      var n = Number(s);
+      if (n > 0 && n < 2958466) {
+        var t = new Date(Date.UTC(base[0], base[1] - 1, base[2]) + Math.floor(n) * 86400000);
+        return t.getUTCFullYear() + "-" + String(t.getUTCMonth() + 1).padStart(2, "0") + "-" + String(t.getUTCDate()).padStart(2, "0");
+      }
+    }
+    var intPart, frac;
+    if (point <= 0) { intPart = "0"; frac = new Array(-point + 1).join("0") + digits; }
+    else if (point >= digits.length) { intPart = digits + new Array(point - digits.length + 1).join("0"); frac = ""; }
+    else { intPart = digits.slice(0, point); frac = digits.slice(point); }
+    frac = frac.replace(/0+$/, "");
+    return (neg ? "-" : "") + intPart + (frac ? "." + frac : "");
+  }
+  function zipEntries(b) {
+    var eocd = -1;
+    for (var i = b.length - 22; i >= Math.max(0, b.length - 22 - 65535); i--) {
+      if (u32(b, i) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd < 0) throw new Error("ZIP として読めません(終わりの印がありません)");
+    var n = u16(b, eocd + 10), off = u32(b, eocd + 16), entries = [];
+    var dec = new TextDecoder("utf-8");
+    for (var k = 0; k < n; k++) {
+      if (u32(b, off) !== 0x02014b50) throw new Error("ZIP として読めません(目次が壊れています)");
+      var method = u16(b, off + 10), csize = u32(b, off + 20), usize = u32(b, off + 24), nlen = u16(b, off + 28),
+        xlen = u16(b, off + 30), clen = u16(b, off + 32), loc = u32(b, off + 42);
+      var name = dec.decode(b.subarray(off + 46, off + 46 + nlen));
+      entries.push({ name: name, method: method, csize: csize, usize: usize, loc: loc });
+      off += 46 + nlen + xlen + clen;
+    }
+    return entries;
+  }
+  function zipRead(b, e) {
+    if (u32(b, e.loc) !== 0x04034b50) return Promise.reject(new Error("ZIP として読めません(" + e.name + ")"));
+    var start = e.loc + 30 + u16(b, e.loc + 26) + u16(b, e.loc + 28);
+    var data = b.subarray(start, start + e.csize);
+    if (e.method === 0) return Promise.resolve(data);
+    if (e.method === 8) return inflateRaw(data);
+    return Promise.reject(new Error("ZIP の圧縮の方式(" + e.method + ")に対応していません"));
+  }
+  var XLSX_MAX = 50 * 1024 * 1024;
+  function readXlsxRows(buf) {
+    var b = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    if (b[0] === 0xd0 && b[1] === 0xcf && b[2] === 0x11 && b[3] === 0xe0) return Promise.reject(new Error(XLSX_OLD_NOTE));
+    var entries;
+    try { entries = zipEntries(b); } catch (e) { return Promise.reject(new Error("Excel のファイル(.xlsx)として読めません(壊れているか、別の形のファイルです)")); }
+    var byName = {};
+    entries.forEach(function (e) { byName[e.name] = e; });
+    function text(n) {
+      var e = byName[n];
+      if (!e) return Promise.resolve(null);
+      if (e.usize > XLSX_MAX) return Promise.reject(new Error("Excel のファイルの中身が大きすぎます(" + n + ")。CSV で保存し直してください"));
+      return zipRead(b, e).then(function (d) { return new TextDecoder("utf-8").decode(d); });
+    }
+    if (!byName["xl/workbook.xml"]) return Promise.reject(new Error("Excel のファイル(.xlsx)として読めません(xl/workbook.xml がありません)"));
+    return Promise.all([text("xl/workbook.xml"), text("xl/_rels/workbook.xml.rels"), text("xl/sharedStrings.xml"), text("xl/styles.xml")]).then(function (t) {
+      var wb = t[0], base = [1899, 12, 30], m;
+      var wp = /<(?:\w+:)?workbookPr\b([^>]*)>/.exec(wb);
+      if (wp) { var a = xmlAttrs(wp[1]); if (a.date1904 === "1" || a.date1904 === "true") base = [1904, 1, 1]; }
+      var sheets = [], re = /<(?:\w+:)?sheet\b([^>]*?)\/?>/g;
+      while ((m = re.exec(wb))) sheets.push(xmlAttrs(m[1]));
+      var visible = sheets.filter(function (s) { return s.state !== "hidden" && s.state !== "veryHidden"; });
+      if (!visible.length) throw new Error("Excel のファイルにシートがありません");
+      var first = visible[0], target = null;
+      if (t[1]) {
+        var rr = /<(?:\w+:)?Relationship\b([^>]*?)\/?>/g;
+        while ((m = rr.exec(t[1]))) {
+          var ra = xmlAttrs(m[1]);
+          if (ra.Id === first.id) {
+            var tg = ra.Target || "";
+            if (tg[0] === "/") target = tg.slice(1);
+            else {
+              var parts = ("xl/" + tg).split("/"), outp = [];
+              parts.forEach(function (p) { if (p === "..") outp.pop(); else if (p && p !== ".") outp.push(p); });
+              target = outp.join("/");
+            }
+          }
+        }
+      }
+      if (!target || !byName[target]) {
+        target = "xl/worksheets/sheet1.xml";
+        if (!byName[target]) throw new Error("Excel のファイルの最初のシートが見つかりません");
+      }
+      var shared = [];
+      if (t[2]) {
+        var sr = /<(?:\w+:)?si\b[^>]*?(?:\/>|>([\s\S]*?)<\/(?:\w+:)?si>)/g;
+        while ((m = sr.exec(t[2]))) shared.push(siText(m[1] || ""));
+      }
+      var dateStyles = [];
+      if (t[3]) {
+        var custom = {}, nr = /<(?:\w+:)?numFmt\b([^>]*?)\/?>/g;
+        while ((m = nr.exec(t[3]))) { var na = xmlAttrs(m[1]); custom[na.numFmtId] = na.formatCode || ""; }
+        var cx = /<(?:\w+:)?cellXfs\b[^>]*>([\s\S]*?)<\/(?:\w+:)?cellXfs>/.exec(t[3]);
+        if (cx) {
+          var xr = /<(?:\w+:)?xf\b([^>]*?)(?:\/>|>)/g;
+          while ((m = xr.exec(cx[1]))) {
+            var fid = xmlAttrs(m[1]).numFmtId || "0";
+            dateStyles.push(/^\d+$/.test(fid) && !(fid in custom) ? !!XLSX_DATE_IDS[parseInt(fid, 10)] : dateFormat(custom[fid] || ""));
+          }
+        }
+      }
+      return text(target).then(function (ws) {
+        var rows = {}, maxRow = -1, nxtRow = 0, rm;
+        var rowRe = /<(?:\w+:)?row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:\w+:)?row>)/g;
+        while ((rm = rowRe.exec(ws))) {
+          var ra2 = xmlAttrs(rm[1]);
+          var ri = /^\d+$/.test(ra2.r || "") ? parseInt(ra2.r, 10) - 1 : nxtRow;
+          nxtRow = ri + 1;
+          var cells = {}, maxCol = -1, nxtCol = 0, cm;
+          var cRe = /<(?:\w+:)?c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:\w+:)?c>)/g;
+          while ((cm = cRe.exec(rm[2] || ""))) {
+            var ca = xmlAttrs(cm[1]), inner = cm[2] || "";
+            var ci = colIndex(ca.r);
+            if (ci === null) ci = nxtCol;
+            nxtCol = ci + 1;
+            var tp = ca.t || "n", val;
+            var vm = /<(?:\w+:)?v\b[^>]*?(?:\/>|>([\s\S]*?)<\/(?:\w+:)?v>)/.exec(inner);
+            var v = vm ? xmlUnescape(vm[1] || "") : null;
+            if (tp === "inlineStr") {
+              var im = /<(?:\w+:)?is\b[^>]*>([\s\S]*?)<\/(?:\w+:)?is>/.exec(inner);
+              val = im ? siText(im[1]) : "";
+            } else if (v === null) val = "";
+            else if (tp === "s") { var si = /^\d+$/.test(v.trim()) ? parseInt(v, 10) : -1; val = si >= 0 && si < shared.length ? shared[si] : ""; }
+            else if (tp === "b") val = v.trim() === "1" ? "TRUE" : "FALSE";
+            else if (tp === "str" || tp === "e") val = ooxmlText(v);
+            else {
+              var st = /^\d+$/.test(ca.s || "0") ? parseInt(ca.s || "0", 10) : 0;
+              val = numberText(v, st < dateStyles.length && dateStyles[st], base);
+            }
+            cells[ci] = val;
+            if (ci > maxCol) maxCol = ci;
+          }
+          if (maxCol >= 0) {
+            var line = [];
+            for (var c = 0; c <= maxCol; c++) line.push(cells[c] !== undefined ? cells[c] : "");
+            rows[ri] = line;
+            if (ri > maxRow) maxRow = ri;
+          }
+        }
+        var out = [];
+        for (var r = 0; r <= maxRow; r++) out.push(rows[r] || []);
+        return { rows: out, sheet: first.name || "", sheets: sheets.length };
+      });
+    });
+  }
+  function csvField(v) {
+    v = String(v);
+    return /[",\r\n]/.test(v) ? "\"" + v.replace(/"/g, "\"\"") + "\"" : v;
+  }
+  function rowsToCsv(rows) {
+    return rows.map(function (r) { return r.length === 1 && r[0] === "" ? "\"\"" : r.map(csvField).join(","); }).join("\n") + (rows.length ? "\n" : "");
+  }
+  function isXlsx(b) { return b.length >= 4 && ((b[0] === 0x50 && b[1] === 0x4b) || (b[0] === 0xd0 && b[1] === 0xcf && b[2] === 0x11 && b[3] === 0xe0)); }
+  // 取引先の一覧のファイル(バイト)。.xlsx なら最初のシートを CSV の文字にする。返り値 Promise<{text, sheet?, sheets?}>
+  function partnersFileText(buf) {
+    var b = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    if (!isXlsx(b)) return Promise.resolve({ text: decodeBytes(b) });
+    return readXlsxRows(b).then(function (x) { return { text: rowsToCsv(x.rows), sheet: x.sheet, sheets: x.sheets }; });
+  }
+  // Python の read_partners_file と同じ形
+  function readPartnersFile(buf) {
+    return partnersFileText(buf).then(function (f) {
+      var info = readPartnersCsv(f.text);
+      if (f.sheet !== undefined) { info.sheet = f.sheet; info.sheets = f.sheets; }
+      return info;
+    });
+  }
+
   // ファイルの中身(バイト)から公表データを読む。ZIP なら中の CSV、そうでなければ文字にして loadPublicRecords
   function loadPublicRecordsBytes(buf) {
     var b = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
@@ -521,10 +734,14 @@
   function describeColumns(info) {
     var cols = info.columns || {};
     var std = Object.keys(cols).every(function (r) { return cols[r] === ROLE_JA[r]; }) && (info.header_line === 1 || info.header_line === null);
-    if (std) return "";
+    var many = (info.sheets || 0) > 1;  // Excel にシートが2つ以上あれば、どのシートを読んだかは必ず知らせる(0.3.14)
+    if (std && !many) return "";
+    var src = info.sheet !== undefined ? "取引先の Excel のシート「" + info.sheet + "」" : "取引先の CSV";
+    if (many) src += "(シート " + info.sheets + "つのうち最初のシート)";
+    if (std) return src + " を読みました";
     var used = ["name", "number", "date"].filter(function (r) { return cols[r] !== undefined; })
       .map(function (r) { return ROLE_JA[r] + "=" + cols[r]; }).join("・");
-    var s = "取引先の CSV は " + info.header_line + "行目を見出しとして、" + used + " の列を使いました";
+    var s = src + " は " + info.header_line + "行目を見出しとして、" + used + " の列を使いました";
     if (cols.number === undefined) s += "(登録番号の列が無いので、全部の取引先が「番号の形が正しくない」になります)";
     return s;
   }
@@ -796,7 +1013,7 @@
     STATUS_JA: STATUS_JA, normalizeRegno: normalizeRegno, isExcelDamaged: isExcelDamaged, loadPublicRecords: loadPublicRecords,
     loadPartnersCsv: loadPartnersCsv, readPartnersCsv: readPartnersCsv, describeColumns: describeColumns, checkPartners: checkPartners, diffResults: diffResults,
     resultsToCsv: resultsToCsv, parseCsv: parseCsv, mergeRecords: mergeRecords, countRecords: countRecords,
-    readDownloadZip: readDownloadZip, loadPublicRecordsBytes: loadPublicRecordsBytes, DOWNLOAD_COLUMNS: DOWNLOAD_COLUMNS };
+    readDownloadZip: readDownloadZip, readXlsxRows: readXlsxRows, partnersFileText: partnersFileText, readPartnersFile: readPartnersFile, loadPublicRecordsBytes: loadPublicRecordsBytes, DOWNLOAD_COLUMNS: DOWNLOAD_COLUMNS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.InvoiceWatch = api;
 })(typeof window !== "undefined" ? window : this);
