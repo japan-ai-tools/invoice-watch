@@ -2,9 +2,9 @@
 from .report import format_text
 from .watch import (ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD, DOWNLOAD_COLUMNS, LOG_CSV_HEAD, changes_to_csv, check_log_header, check_partners, count_records,
                     data_as_of, decode_text, describe_columns, diff_results, freshness, load_partners_csv, load_public_records, log_rows_csv, merge_records,
-                    normalize_regno, read_download_zip, read_partners_csv, status_on, transitional_rate)
+                    normalize_regno, read_download_zip, read_partners_csv, read_partners_file, read_xlsx_rows, status_on, transitional_rate)
 
-__version__ = "0.3.13"
+__version__ = "0.3.14"
 __all__ = ["ATTRIBUTION_API", "ATTRIBUTION_DOWNLOAD", "DOWNLOAD_COLUMNS", "LOG_CSV_HEAD", "changes_to_csv", "check_log_header", "check_partners",
            "count_records", "data_as_of", "decode_text", "describe_columns", "diff_results", "freshness", "format_text", "load_partners_csv",
-           "load_public_records", "log_rows_csv", "merge_records", "normalize_regno", "read_download_zip", "read_partners_csv", "status_on", "transitional_rate", "__version__"]
+           "load_public_records", "log_rows_csv", "merge_records", "normalize_regno", "read_download_zip", "read_partners_csv", "read_partners_file", "read_xlsx_rows", "status_on", "transitional_rate", "__version__"]
