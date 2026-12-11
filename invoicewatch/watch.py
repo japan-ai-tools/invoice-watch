@@ -524,6 +524,8 @@ def read_partners_csv(text):
     会計ソフトの書き出し(「得意先名」「インボイス登録番号」「適格請求書発行事業者登録番号」など)と、
     上に表題の行がある Excel の CSV も読む。名前の列も登録番号の列も無いときは ValueError。"""
     if isinstance(text, (bytes, bytearray)):
+        if is_xlsx(text):
+            return read_partners_file(text)
         text = decode_text(text)
     rows = list(csv.reader(io.StringIO(text.lstrip("\ufeff"))))
     filled = [i for i, r in enumerate(rows) if any((v or "").strip() for v in r)]  # 空の行は数えない(画面の版と同じ)
@@ -559,6 +561,195 @@ def read_partners_csv(text):
     return {"partners": out, "columns": {role: heads[i] for role, i in cols.items()}, "header_line": hi + 1}
 
 
+# ---- Excel のまま(.xlsx)の取引先の一覧(0.3.14) ----
+# 会計ソフトの書き出しを Excel で開いて .xlsx で保存した物を、CSV に直さずに読む。標準ライブラリ(zipfile と xml)だけ。
+# .xlsx の中の数値は 15桁まで そのまま入っているので、画面で「9.23457E+12」と見えていた番号も13桁で戻せる。
+_XLSX_MAX = 50 * 1024 * 1024  # 展開後の大きさの上限(壊れた・大きすぎるファイルで止まらないため)
+_XLSX_DATE_IDS = set(range(14, 23)) | set(range(27, 37)) | set(range(50, 59))  # 組み込みの日付の書式(日本語の和暦の書式を含む)
+XLSX_OLD_NOTE = ("古い Excel の形(.xls)か、パスワードのかかった Excel のファイルは読めません。"
+                 "Excel で「名前を付けて保存」→「Excel ブック(.xlsx)」か「CSV UTF-8」で保存し直してください")
+
+
+def _local(tag):
+    return tag.rsplit("}", 1)[-1]
+
+
+def _ooxml_text(s):
+    """OOXML の _x000D_ のような書き方を文字に戻す"""
+    return re.sub(r"_x([0-9A-Fa-f]{4})_", lambda m: chr(int(m.group(1), 16)), s or "")
+
+
+def _xml_children(el, name):
+    return [c for c in el if _local(c.tag) == name]
+
+
+def _si_text(si):
+    """共有文字列1つ分の文字。ふりがな(rPh)は除く"""
+    out = []
+
+    def walk(e):
+        for c in e:
+            n = _local(c.tag)
+            if n == "rPh" or n == "phoneticPr":
+                continue
+            if n == "t":
+                out.append(c.text or "")
+            else:
+                walk(c)
+    walk(si)
+    return _ooxml_text("".join(out))
+
+
+def _date_format(code):
+    """独自の書式が日付か(引用の文字と [ ] の中を除いて y・d・e・g、または h・s の無い m)"""
+    c = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', "", code or "").lower()
+    if any(x in c for x in "ydeg"):
+        return True
+    return "m" in c and "h" not in c and "s" not in c
+
+
+def _col_index(ref):
+    m = re.match(r"([A-Za-z]+)", ref or "")
+    if not m:
+        return None
+    n = 0
+    for ch in m.group(1).upper():
+        n = n * 26 + (ord(ch) - 64)
+    return n - 1
+
+
+def _number_text(v, as_date, base):
+    """数値の升を文字に。日付の書式なら YYYY-MM-DD、整数なら指数を使わず全部の桁"""
+    from datetime import timedelta
+    from decimal import Decimal, InvalidOperation
+    try:
+        d = Decimal(v.strip())
+    except (InvalidOperation, AttributeError):
+        return v or ""
+    if as_date and 0 < d < 2958466:
+        return (base + timedelta(days=int(d))).isoformat()
+    if d == d.to_integral_value():
+        return str(int(d))
+    return format(d.normalize(), "f")
+
+
+def read_xlsx_rows(data):
+    """.xlsx の最初の(隠れていない)シートを、行の並び(各行は文字の並び)にする。
+    返り値 {"rows": [[...], ...], "sheet": シートの名前, "sheets": シートの数}。読めなければ ValueError"""
+    import posixpath
+    import xml.etree.ElementTree as ET
+    from datetime import date as _d
+    if data[:4] == b"\xd0\xcf\x11\xe0":
+        raise ValueError(XLSX_OLD_NOTE)
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise ValueError("Excel のファイル(.xlsx)として読めません(壊れているか、別の形のファイルです)")
+    with z:
+        names = set(z.namelist())
+
+        def read(n):
+            info = z.getinfo(n)
+            if info.file_size > _XLSX_MAX:
+                raise ValueError(f"Excel のファイルの中身が大きすぎます({n})。CSV で保存し直してください")
+            return ET.fromstring(z.read(n))
+        if "xl/workbook.xml" not in names:
+            raise ValueError("Excel のファイル(.xlsx)として読めません(xl/workbook.xml がありません)")
+        wb = read("xl/workbook.xml")
+        base = _d(1899, 12, 30)
+        for e in wb.iter():
+            if _local(e.tag) == "workbookPr" and e.get("date1904") in ("1", "true"):
+                base = _d(1904, 1, 1)
+        sheets = [e for e in wb.iter() if _local(e.tag) == "sheet"]
+        visible = [e for e in sheets if e.get("state") not in ("hidden", "veryHidden")]
+        if not visible:
+            raise ValueError("Excel のファイルにシートがありません")
+        first = visible[0]
+        rid = next((v for k, v in first.attrib.items() if _local(k) == "id"), None)
+        target = None
+        if "xl/_rels/workbook.xml.rels" in names:
+            for r in read("xl/_rels/workbook.xml.rels"):
+                if r.get("Id") == rid:
+                    t = r.get("Target", "")
+                    target = t.lstrip("/") if t.startswith("/") else posixpath.normpath(posixpath.join("xl", t))
+        if not target or target not in names:
+            target = "xl/worksheets/sheet1.xml"
+            if target not in names:
+                raise ValueError("Excel のファイルの最初のシートが見つかりません")
+        shared = []
+        if "xl/sharedStrings.xml" in names:
+            shared = [_si_text(si) for si in read("xl/sharedStrings.xml") if _local(si.tag) == "si"]
+        date_styles = []
+        if "xl/styles.xml" in names:
+            st = read("xl/styles.xml")
+            custom = {}
+            for e in st.iter():
+                if _local(e.tag) == "numFmt":
+                    custom[e.get("numFmtId")] = e.get("formatCode", "")
+            for e in st:
+                if _local(e.tag) == "cellXfs":
+                    for xf in _xml_children(e, "xf"):
+                        fid = xf.get("numFmtId", "0")
+                        date_styles.append(int(fid) in _XLSX_DATE_IDS if fid.isdigit() and fid not in custom
+                                           else _date_format(custom.get(fid, "")))
+        ws = read(target)
+        rows = {}
+        nxt_row = 0
+        for row in ws.iter():
+            if _local(row.tag) != "row":
+                continue
+            ri = int(row.get("r")) - 1 if (row.get("r") or "").isdigit() else nxt_row
+            nxt_row = ri + 1
+            cells = {}
+            nxt_col = 0
+            for c in _xml_children(row, "c"):
+                ci = _col_index(c.get("r"))
+                if ci is None:
+                    ci = nxt_col
+                nxt_col = ci + 1
+                t = c.get("t", "n")
+                v = next((x.text or "" for x in c if _local(x.tag) == "v"), None)
+                if t == "inlineStr":
+                    isel = next((x for x in c if _local(x.tag) == "is"), None)
+                    val = _si_text(isel) if isel is not None else ""
+                elif v is None:
+                    val = ""
+                elif t == "s":
+                    i = int(v) if v.strip().isdigit() else -1
+                    val = shared[i] if 0 <= i < len(shared) else ""
+                elif t == "b":
+                    val = "TRUE" if v.strip() == "1" else "FALSE"
+                elif t in ("str", "e"):
+                    val = _ooxml_text(v)
+                else:
+                    s = c.get("s", "0")
+                    si = int(s) if s.isdigit() else 0
+                    val = _number_text(v, si < len(date_styles) and date_styles[si], base)
+                cells[ci] = val
+            if cells:
+                rows[ri] = [cells.get(i, "") for i in range(max(cells) + 1)]
+    out = [rows.get(i, []) for i in range(max(rows) + 1)] if rows else []
+    return {"rows": out, "sheet": first.get("name", ""), "sheets": len(sheets)}
+
+
+def is_xlsx(data):
+    """中身が ZIP(.xlsx)か、古い Excel(.xls)の形か"""
+    return isinstance(data, (bytes, bytearray)) and (data[:2] == b"PK" or data[:4] == b"\xd0\xcf\x11\xe0")
+
+
+def read_partners_file(data):
+    """取引先の一覧のファイル(bytes)を読む。.xlsx(Excel のまま)なら最初のシートを、それ以外は CSV として読む。
+    返り値は read_partners_csv と同じ形。.xlsx のときは "sheet"・"sheets" も入る"""
+    if not is_xlsx(data):
+        return read_partners_csv(decode_text(data))
+    x = read_xlsx_rows(data)
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="\n").writerows(x["rows"])
+    info = read_partners_csv(buf.getvalue())
+    info["sheet"], info["sheets"] = x["sheet"], x["sheets"]
+    return info
+
+
 _ROLE_JA = {"name": "名前", "number": "登録番号", "date": "取引日"}
 
 
@@ -566,10 +757,16 @@ def describe_columns(info):
     """read_partners_csv の結果から「どの列を使ったか」を1行に。決まった見出し(名前・登録番号・取引日)が1行目なら空。"""
     cols = info.get("columns") or {}
     std = all(cols.get(r) == _ROLE_JA[r] for r in cols) and info.get("header_line") in (1, None)
-    if std:
+    many = (info.get("sheets") or 0) > 1  # Excel にシートが2つ以上あれば、どのシートを読んだかは必ず知らせる
+    if std and not many:
         return ""
+    src = f"取引先の Excel のシート「{info.get('sheet')}」" if "sheet" in info else "取引先の CSV"
+    if many:
+        src += f"(シート {info['sheets']}つのうち最初のシート)"
+    if std:
+        return f"{src} を読みました"
     used = "・".join(f"{_ROLE_JA[r]}={cols[r]}" for r in ("name", "number", "date") if r in cols)
-    s = f"取引先の CSV は {info.get('header_line')}行目を見出しとして、{used} の列を使いました"
+    s = f"{src} は {info.get('header_line')}行目を見出しとして、{used} の列を使いました"
     if "number" not in cols:
         s += "(登録番号の列が無いので、全部の取引先が「番号の形が正しくない」になります)"
     return s
