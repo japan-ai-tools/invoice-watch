@@ -56,8 +56,8 @@ footer a, .note a { color: var(--accent); }
 
 <section class="card">
   <h2>1. 取引先の一覧</h2>
-  <p class="note">CSV(見出し: 名前,登録番号,取引日)。取引日は任意で、入れるとその日の時点で判定します。会計ソフトの書き出し(得意先名・インボイス登録番号 などの見出し・上に表題の行)もそのまま入れられます。無料の版は先頭の <span id="freeLimit">10</span> 件まで確かめます。</p>
-  <div class="row"><input type="file" id="partnersFile" accept=".csv,text/csv"> <button class="sub" id="sampleBtn" type="button">見本を入れる</button></div>
+  <p class="note">CSV(見出し: 名前,登録番号,取引日)か、Excel のままの .xlsx(最初のシートを読みます。端末の中で読み、どこにも送りません)。取引日は任意で、入れるとその日の時点で判定します。会計ソフトの書き出し(得意先名・インボイス登録番号 などの見出し・上に表題の行)もそのまま入れられます。無料の版は先頭の <span id="freeLimit">10</span> 件まで確かめます。</p>
+  <div class="row"><input type="file" id="partnersFile" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"> <button class="sub" id="sampleBtn" type="button">見本を入れる</button></div>
   <label for="partnersText">または貼り付け</label>
   <textarea id="partnersText" placeholder="名前,登録番号,取引日&#10;見本商事株式会社,T9234567890123,"></textarea>
 </section>
