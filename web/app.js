@@ -119,6 +119,9 @@
     // Excel で崩れた登録番号(0.3.13)は、一覧の書き出し方の問題として1回だけ知らせる
     var broken = res.results.filter(function (r) { return r.excel_damaged; }).length;
     if (broken) sm.appendChild(el("span", "登録番号が Excel で崩れた行 " + broken + " 件(列を「文字列」にして書き出し直してください)", "pill alert"));
+    // 登録番号の欄が空でも、法人番号(T+法人番号)で見ると登録中の取引先(0.3.15)
+    var filled = res.results.filter(function (r) { return r.number_from_corporate && r.status === "registered"; }).length;
+    if (filled) sm.appendChild(el("span", "登録番号の欄が空でも法人番号で見ると登録中 " + filled + " 件(一覧に T+法人番号 を入れてください)", "pill alert"));
     var tb = $("rows"); tb.textContent = "";
     res.results.forEach(function (r) {
       var tr = el("tr", null, r.alert ? "alert" : "okrow");
