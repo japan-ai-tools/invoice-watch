@@ -238,7 +238,24 @@
   }
 
   // Shift_JIS(ExcelのCSV)も読む。UTF-8 で読めなければ shift_jis で読み直す
+  // UTF-16(Excel の「Unicode テキスト」で保存した一覧・タブ区切り。0.3.16)も読む。Python の decode_text と同じ決まり
+  function utf16Kind(b) {
+    if (b[0] === 0xff && b[1] === 0xfe) return "utf-16le";
+    if (b[0] === 0xfe && b[1] === 0xff) return "utf-16be";
+    // UTF-8・Shift_JIS の文字には 0 のバイトが無い。BOM なしでも、0 のバイトが片側に多く並べば UTF-16(Python と同じ)
+    var n = Math.floor(Math.min(b.length, 200) / 2) * 2, odd = 0, even = 0;
+    for (var i = 0; i < n; i++) { if (b[i] === 0) { if (i % 2) odd++; else even++; } }
+    if (odd && odd >= 2 * even) return "utf-16le";  // 「一」U+4E00 のように下の桁が 0 の漢字もあるので、多い側で決める
+    if (even && even >= 2 * odd) return "utf-16be";
+    return null;
+  }
   function decodeBytes(buf) {
+    var b = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    var k = utf16Kind(b);
+    if (k) {
+      try { return new TextDecoder(k, { fatal: true }).decode(b).replace(/^\ufeff/, ""); } catch (e) { /* 下で読む */ }
+    }
+    buf = b;
     try { return new TextDecoder("utf-8", { fatal: true }).decode(buf).replace(/^\ufeff/, ""); }
     catch (e) { return new TextDecoder("shift_jis").decode(buf); }
   }
@@ -254,7 +271,8 @@
   }
 
   // 空の行も残す(行の番号を数えるため)
-  function parseCsvRaw(text) {
+  function parseCsvRaw(text, delim) {
+    delim = delim || ",";
     text = String(text).replace(/^﻿/, "");
     var rows = [], row = [], f = "", q = false;
     for (var i = 0; i < text.length; i++) {
@@ -263,7 +281,7 @@
         if (c === '"') { if (text.charAt(i + 1) === '"') { f += '"'; i++; } else q = false; }
         else f += c;
       } else if (c === '"') q = true;
-      else if (c === ",") { row.push(f); f = ""; }
+      else if (c === delim) { row.push(f); f = ""; }
       else if (c === "\n" || c === "\r") {
         if (c === "\r" && text.charAt(i + 1) === "\n") i++;
         row.push(f); rows.push(row); row = []; f = "";
@@ -667,17 +685,20 @@
 
   // 取引先の一覧の見出し(0.3.4・Python の read_partners_csv と同じ決まり)。決まった名前の列が無ければ、
   // 会計ソフトや Excel の書き出しによくある言葉(得意先名・インボイス登録番号 など)を含む列を使う
-  var P_EXACT = { name: ["名前", "取引先名", "取引先", "name"], number: ["登録番号", "registration_number", "number", "T番号"], date: ["取引日", "date"] };
+  var P_EXACT = { name: ["名前", "取引先名", "取引先", "name"], number: ["登録番号", "registration_number", "number", "T番号"], date: ["取引日", "date"],
+    corp: ["法人番号", "corporate_number"] };
   var P_WORDS = { name: ["正式名称", "取引先名", "得意先名", "仕入先名", "支払先名", "会社名", "事業者名", "名称", "氏名", "屋号",
-    "取引先", "得意先", "仕入先", "支払先", "名前"], number: ["登録番号", "インボイス", "適格", "T番号"], date: ["取引日", "取引年月日"] };
+    "取引先", "得意先", "仕入先", "支払先", "名前"], number: ["登録番号", "インボイス", "適格", "T番号"], date: ["取引日", "取引年月日"],
+    corp: ["法人番号"] };
   var P_SKIP = { name: ["カナ", "かな", "フリガナ", "ふりがな", "ヨミ", "よみ", "読み", "担当", "部署", "略称", "コード", "番号", "住所",
-    "メール", "電話", "日"], number: ["日", "有無", "状態", "区分", "確認", "名", "法人番号"], date: [] };
+    "メール", "電話", "日"], number: ["日", "有無", "状態", "区分", "確認", "名", "法人番号"], date: [],
+    corp: ["有無", "確認", "日", "区分"] };
   var HEADER_SCAN = 10;
 
   function partnerColumns(row) {
     var heads = row.map(function (h) { return String(h || "").normalize("NFKC").trim().replace(/^\ufeff/, ""); });
     var cols = {}, used = {};
-    ["number", "name", "date"].forEach(function (role) {
+    ["number", "name", "date", "corp"].forEach(function (role) {
       var idx = -1;
       P_EXACT[role].some(function (k) { var j = heads.indexOf(k); if (j >= 0 && !used[j]) { idx = j; return true; } return false; });
       if (idx < 0) {
@@ -694,16 +715,30 @@
     return { cols: cols, heads: heads };
   }
 
-  function readPartnersCsv(text) {
-    var rows = parseCsvRaw(text);
+  // 区切り文字 delim で読み、見出しの行(10行目まで)を探す(Python の _find_header と同じ)
+  function findHeader(text, delim) {
+    var rows = parseCsvRaw(text, delim);
     var filled = [];
     rows.forEach(function (r, i) { if (r.some(function (v) { return String(v).trim() !== ""; })) filled.push(i); });
-    if (!filled.length) return { partners: [], columns: {}, header_line: null };
-    var hi = -1, pc = null;
     for (var j = 0; j < Math.min(filled.length, HEADER_SCAN); j++) {
       var c = partnerColumns(rows[filled[j]]);
-      if (c.cols.number !== undefined) { hi = filled[j]; pc = c; break; }
+      // 登録番号の列が無くても、法人番号の列と名前の列があれば見出し(0.3.15)
+      if (c.cols.number !== undefined || (c.cols.corp !== undefined && c.cols.name !== undefined)) return { rows: rows, filled: filled, hi: filled[j], pc: c };
     }
+    return { rows: rows, filled: filled, hi: -1, pc: null };
+  }
+
+  function readPartnersCsv(text) {
+    text = String(text).replace(/^\ufeff/, "");
+    var delim = ",", f = findHeader(text, ",");
+    if (f.hi < 0 && text.indexOf("\t") >= 0) {
+      // タブ区切り(Excel の「Unicode テキスト」「テキスト(タブ区切り)」・会計ソフトの TSV の書き出し。0.3.16)
+      var t = findHeader(text, "\t");
+      var cFirst = f.filled.length ? f.rows[f.filled[0]] : [], tFirst = t.filled.length ? t.rows[t.filled[0]] : [];
+      if (t.hi >= 0 || (cFirst.length <= 1 && tFirst.length > 1)) { delim = "\t"; f = t; }
+    }
+    var rows = f.rows, filled = f.filled, hi = f.hi, pc = f.pc;
+    if (!filled.length) return { partners: [], columns: {}, header_line: null };
     if (hi < 0) {
       hi = filled[0];
       pc = partnerColumns(rows[hi]);
@@ -721,28 +756,35 @@
       var nm = v.name || "", no = v.number || "", dy = v.date || "";
       if (!(nm || no)) return;
       var p = { name: nm, registration_number: no, date: dy };
+      if (v.corp) p.corporate_number = v.corp;
       var extra = r.slice(pc.heads.length).some(function (x) { return String(x).trim() !== ""; });
-      if (extra) p.notes = [(n + 1) + "行目は見出しより列が多いので、余った列は使っていません(名前にカンマがあるなら \"\" で囲んでください)"];
+      if (extra) p.notes = [(n + 1) + "行目は見出しより列が多いので、余った列は使っていません" + (delim === "\t" ? "" : "(名前にカンマがあるなら \"\" で囲んでください)")];
       out.push(p);
     });
     var columns = {};
     Object.keys(cols).forEach(function (role) { columns[role] = pc.heads[cols[role]]; });
-    return { partners: out, columns: columns, header_line: hi + 1 };
+    var info = { partners: out, columns: columns, header_line: hi + 1 };
+    if (delim === "\t") info.delimiter = "tab";
+    return info;
   }
 
-  var ROLE_JA = { name: "名前", number: "登録番号", date: "取引日" };
+  var ROLE_JA = { name: "名前", number: "登録番号", date: "取引日", corp: "法人番号" };
   function describeColumns(info) {
     var cols = info.columns || {};
-    var std = Object.keys(cols).every(function (r) { return cols[r] === ROLE_JA[r]; }) && (info.header_line === 1 || info.header_line === null);
+    var std = Object.keys(cols).every(function (r) { return cols[r] === ROLE_JA[r]; }) && (info.header_line === 1 || info.header_line === null) &&
+      cols.corp === undefined;  // 法人番号の列を使うときは必ず知らせる(0.3.15)
     var many = (info.sheets || 0) > 1;  // Excel にシートが2つ以上あれば、どのシートを読んだかは必ず知らせる(0.3.14)
-    if (std && !many) return "";
-    var src = info.sheet !== undefined ? "取引先の Excel のシート「" + info.sheet + "」" : "取引先の CSV";
+    var tab = info.delimiter === "tab";  // タブ区切りで読んだことは必ず知らせる(0.3.16)
+    if (std && !many && !tab) return "";
+    var src = info.sheet !== undefined ? "取引先の Excel のシート「" + info.sheet + "」" : (tab ? "取引先のタブ区切りの一覧" : "取引先の CSV");
     if (many) src += "(シート " + info.sheets + "つのうち最初のシート)";
     if (std) return src + " を読みました";
-    var used = ["name", "number", "date"].filter(function (r) { return cols[r] !== undefined; })
+    var used = ["name", "number", "date", "corp"].filter(function (r) { return cols[r] !== undefined; })
       .map(function (r) { return ROLE_JA[r] + "=" + cols[r]; }).join("・");
     var s = src + " は " + info.header_line + "行目を見出しとして、" + used + " の列を使いました";
-    if (cols.number === undefined) s += "(登録番号の列が無いので、全部の取引先が「番号の形が正しくない」になります)";
+    if (cols.number === undefined && cols.corp !== undefined) s += "(登録番号の列が無いので、法人の取引先は法人番号から作った T+法人番号 で確かめます)";
+    else if (cols.number === undefined) s += "(登録番号の列が無いので、全部の取引先が「番号の形が正しくない」になります)";
+    else if (cols.corp !== undefined) s += "(登録番号の欄が空の行は法人番号から作った T+法人番号 で確かめ、法人番号と違う登録番号には印を付けます)";
     return s;
   }
 
@@ -776,6 +818,20 @@
   var NO_NUMBER_NOTE = "登録番号の欄が空です。登録のない相手(免税事業者・一人親方など)として扱いました。" +
     "登録している相手なら、請求書の登録番号を一覧に入れてください";
   function blank(v) { return v == null || String(v).trim() === ""; }
+
+  // 法人番号の列(0.3.15・Python の corporate_number と同じ)。法人の登録番号は「T+法人番号」
+  function corporateNumber(value) {
+    if (blank(value)) return [null, ""];
+    var nr = normalizeRegno(value);
+    if (!nr[0] || nr[1].some(function (x) { return x.indexOf("法人番号の検査用数字と合いません") === 0; })) {
+      return [null, "法人番号「" + value + "」は13桁の数字でないか、検査用数字が合いません。使っていません"];
+    }
+    return [nr[0].slice(1), ""];
+  }
+  function corpNote(corp, num) {
+    return "登録番号の欄が空なので、法人番号 " + corp + " から作った " + num + " で確かめました(法人の登録番号は T+法人番号)。" +
+      "一覧の登録番号の欄にこの番号を入れてください";
+  }
 
   // これから登録が終わる取引先(Python の _upcoming_end・ending_note と同じ。0.3.9)
   function upcomingEnd(rec, on) {
@@ -847,10 +903,22 @@
       var item = { name: p.name || "", input: p.registration_number || "", number: num, date: p.date || "",
         notes: (p.notes || []).concat(nr[1]),
         status: null, public_name: "", name_match: null, registration_date: "", disposal_date: "", expire_date: "", update_date: "", kind: "", deduction_rate: null, trade_name: "", popular_name: "" };
-      if (blank(p.registration_number)) {
+      var cn = corporateNumber(p.corporate_number), corp = cn[0];
+      if (cn[1]) item.notes.push(cn[1]);
+      var fromCorp = !!(blank(p.registration_number) && corp && records["T" + corp]);
+      if (fromCorp) {
+        num = item.number = "T" + corp;
+        item.number_from_corporate = true;
+        item.notes = item.notes.filter(function (n) { return n !== "登録番号がありません"; }).concat([corpNote(corp, num)]);
+      }
+      if (blank(p.registration_number) && !fromCorp) {
         // 登録番号の欄が空 = 登録のない相手として持っている取引先(Python の check_partners と同じ。0.3.8)
         item.status = "no_number";
         item.notes = item.notes.filter(function (n) { return n !== "登録番号がありません"; }).concat([NO_NUMBER_NOTE]);
+        if (corp) {
+          item.corp_checked = true;
+          item.notes.push("法人番号 " + corp + " から作った T" + corp + " は公表データにありません(登録のない法人の可能性が高い)");
+        }
         var nd = toDate(p.date);
         if (nd) {
           item.notes.push("取引日 " + nd + " の時点で判定");
@@ -899,13 +967,20 @@
         item.popular_name = rec.popularName || "";
         matchName(item);
       }
+      // 登録番号と法人番号が両方ある法人の行で、2つが違う(0.3.15)。個人事業者の登録番号は法人番号ではないので見ない
+      if (corp && item.number && !fromCorp && item.number.slice(1) !== corp && item.kind !== "個人") {
+        item.corp_mismatch = corp;
+        item.notes.push("登録番号 " + item.number + " が法人番号 " + corp + " と違います(法人の登録番号は T+法人番号 の T" + corp + ")。" +
+          "どちらかの写し間違いの恐れがあります");
+      }
       item.status_ja = STATUS_JA[item.status];
       results.push(item);
     });
     markSameNumber(results);
     results.forEach(function (item) {
       item.alert = !!ALERT[item.status] || item.name_match === false || !!item.date_unreadable ||
-        !!(item.same_number_as && item.same_number_as.length);
+        !!(item.same_number_as && item.same_number_as.length) || !!item.corp_mismatch ||
+        (!!item.number_from_corporate && item.status === "registered");
     });
     var summary = {};
     Object.keys(STATUS_JA).forEach(function (s) {
