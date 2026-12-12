@@ -49,6 +49,12 @@ def format_text(res):
             kind = kinds.get((c.get("number"), c.get("name")), "")
             out.append(f"  - {_who(c.get('name'), c.get('number'), kind)}: {_CHANGE.get(c.get('kind'), lambda c: str(c))(c)}")
     alerts = [r for r in rows if r.get("alert")]
+    # 法人番号から登録番号を作って確かめた取引先(0.3.15)。一覧の登録番号の欄が空のまま登録している法人を、1回で知らせる
+    filled = [r for r in rows if r.get("number_from_corporate") and r.get("status") == "registered"]
+    if filled:
+        out.append("")
+        out.append(f"■ 登録番号の欄が空でも、法人番号で見ると登録中の取引先: {len(filled)}件")
+        out.append("  登録のない相手(経過措置の割合)として計算していないか確かめ、一覧の登録番号の欄に T+法人番号 を入れてください")
     # Excel で崩れた登録番号(0.3.13)。1行ずつの注意の前に、一覧の書き出し方の問題として1回だけ知らせる
     broken = [r for r in rows if r.get("excel_damaged")]
     if broken:
@@ -80,6 +86,8 @@ def format_text(res):
             tail = ""
             if rate is not None:
                 tail = f": 取引日 {r.get('date')} の経過措置 {rate}%" if rate else f": 取引日 {r.get('date')} は経過措置の後(控除できない)"
+            if r.get("corp_checked"):
+                tail += "(法人番号から作った T+法人番号 も公表データになし)"
             out.append(f"  - {r.get('name') or '(名前なし)'}{tail}")
         out.append("  登録している相手なら、請求書の登録番号を一覧に入れると次回から見張ります")
     ok = len(rows) - len(alerts) - len(nonum)
