@@ -301,10 +301,35 @@ def _to_date(s):
         return None
 
 
+def _utf16_kind(data):
+    """UTF-16 の文字か(Excel の「Unicode テキスト」で保存した一覧は BOM つきの UTF-16LE・タブ区切り)。0.3.16"""
+    if data[:2] == b"\xff\xfe":
+        return "utf-16"
+    if data[:2] == b"\xfe\xff":
+        return "utf-16"
+    head = data[:200]
+    head = head[:len(head) // 2 * 2]
+    # UTF-8・Shift_JIS の文字には 0 のバイトが無い。BOM なしでも、タブ・改行・英数字の上の桁の 0 が片側に多く並べば UTF-16
+    odd, even = head[1::2].count(0), head[0::2].count(0)
+    # (「一」U+4E00 のように下の桁が 0 の漢字もあるので、多い側で決める)
+    if odd and odd >= 2 * even:
+        return "utf-16-le"
+    if even and even >= 2 * odd:
+        return "utf-16-be"
+    return None
+
+
 def decode_text(data):
-    """ファイルの中身(bytes)を文字に。UTF-8(BOMつきも)で読めなければ、ExcelのCSVの Shift_JIS(cp932)で読む"""
+    """ファイルの中身(bytes)を文字に。UTF-16(Excel の「Unicode テキスト」・0.3.16)、UTF-8(BOMつきも)、
+    読めなければ ExcelのCSVの Shift_JIS(cp932)で読む"""
     if isinstance(data, str):
         return data
+    kind = _utf16_kind(bytes(data[:200]))
+    if kind:
+        try:
+            return data.decode(kind).lstrip("\ufeff")
+        except UnicodeDecodeError:
+            pass
     try:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -460,16 +485,19 @@ def _choose(records, day, by_date):
 # 取引先の一覧の見出し(0.3.4)。まず決まった名前の列を探し、無ければ会計ソフトや Excel の書き出しによくある言葉を含む列を使う
 _P_EXACT = {"name": ("名前", "取引先名", "取引先", "name"),
             "number": ("登録番号", "registration_number", "number", "T番号"),
-            "date": ("取引日", "date")}
+            "date": ("取引日", "date"),
+            "corp": ("法人番号", "corporate_number")}
 _P_WORDS = {"name": ("正式名称", "取引先名", "得意先名", "仕入先名", "支払先名", "会社名", "事業者名", "名称", "氏名", "屋号",
                      "取引先", "得意先", "仕入先", "支払先", "名前"),
             "number": ("登録番号", "インボイス", "適格", "T番号"),
-            "date": ("取引日", "取引年月日")}
+            "date": ("取引日", "取引年月日"),
+            "corp": ("法人番号",)}
 # 言葉を含んでいても、その役の列ではないもの(読み仮名・担当者・登録の有無や日付 など)
 _P_SKIP = {"name": ("カナ", "かな", "フリガナ", "ふりがな", "ヨミ", "よみ", "読み", "担当", "部署", "略称", "コード", "番号", "住所",
                     "メール", "電話", "日"),
            "number": ("日", "有無", "状態", "区分", "確認", "名", "法人番号"),
-           "date": ()}
+           "date": (),
+           "corp": ("有無", "確認", "日", "区分")}
 _HEADER_SCAN = 10
 
 # 経過措置(0.3.7): 登録のない相手(免税事業者など)からの仕入れの控除の割合。割合は課税仕入れの時期(商品は引渡しの日・
@@ -504,7 +532,7 @@ def _partner_columns(heads):
     """見出しの並びから、名前・登録番号・取引日の列の位置を決める。見つからない役は入れない。"""
     heads = [unicodedata.normalize("NFKC", (h or "")).strip().lstrip("\ufeff") for h in heads]
     cols, used = {}, set()
-    for role in ("number", "name", "date"):
+    for role in ("number", "name", "date", "corp"):
         idx = next((heads.index(k) for k in _P_EXACT[role] if k in heads and heads.index(k) not in used), None)
         if idx is None:
             for w in _P_WORDS[role]:
@@ -527,14 +555,17 @@ def read_partners_csv(text):
         if is_xlsx(text):
             return read_partners_file(text)
         text = decode_text(text)
-    rows = list(csv.reader(io.StringIO(text.lstrip("\ufeff"))))
-    filled = [i for i, r in enumerate(rows) if any((v or "").strip() for v in r)]  # 空の行は数えない(画面の版と同じ)
-    hi, cols, heads = None, {}, []
-    for i in filled[:_HEADER_SCAN]:
-        c, h = _partner_columns(rows[i])
-        if "number" in c:
-            hi, cols, heads = i, c, h
-            break
+    text = text.lstrip("\ufeff")
+    delim = ","
+    rows, hi, cols, heads = _find_header(text, ",")
+    if hi is None and "\t" in text:
+        # タブ区切り(Excel の「Unicode テキスト」「テキスト(タブ区切り)」・会計ソフトの TSV の書き出し。0.3.16)
+        t_rows, t_hi, t_cols, t_heads = _find_header(text, "\t")
+        c_first = next((r for r in rows if any((v or "").strip() for v in r)), [])
+        t_first = next((r for r in t_rows if any((v or "").strip() for v in r)), [])
+        if t_hi is not None or (len(c_first) <= 1 and len(t_first) > 1):  # 見出しが無くても、タブで列に分かれるならタブ区切り
+            delim, rows, hi, cols, heads = "\t", t_rows, t_hi, t_cols, t_heads
+    filled = [i for i, r in enumerate(rows) if any((v or "").strip() for v in r)]
     if hi is None:
         if not filled:
             return {"partners": [], "columns": {}, "header_line": None}
@@ -546,7 +577,7 @@ def read_partners_csv(text):
                              "1行目を「名前,登録番号,取引日」にするか、列の名前に「登録番号」を含めてください")
         hi = first
     out = []
-    reader = csv.reader(io.StringIO(text.lstrip("\ufeff")))
+    reader = csv.reader(io.StringIO(text), delimiter=delim)
     for n, r in enumerate(reader):
         if n <= hi:
             continue
@@ -555,10 +586,27 @@ def read_partners_csv(text):
         if not (nm or no):
             continue
         p = {"name": nm, "registration_number": no, "date": dy}
+        if v.get("corp"):
+            p["corporate_number"] = v["corp"]
         if any((x or "").strip() for x in r[len(heads):]):
-            p["notes"] = [f"{reader.line_num}行目は見出しより列が多いので、余った列は使っていません(名前にカンマがあるなら \"\" で囲んでください)"]
+            tip = "" if delim == "\t" else "(名前にカンマがあるなら \"\" で囲んでください)"
+            p["notes"] = [f"{reader.line_num}行目は見出しより列が多いので、余った列は使っていません{tip}"]
         out.append(p)
-    return {"partners": out, "columns": {role: heads[i] for role, i in cols.items()}, "header_line": hi + 1}
+    info = {"partners": out, "columns": {role: heads[i] for role, i in cols.items()}, "header_line": hi + 1}
+    if delim == "\t":
+        info["delimiter"] = "tab"
+    return info
+
+
+def _find_header(text, delim):
+    """区切り文字 delim で読み、見出しの行(10行目まで)を探す。(行の並び, 見出しの位置 or None, 列, 見出し)"""
+    rows = list(csv.reader(io.StringIO(text), delimiter=delim))
+    filled = [i for i, r in enumerate(rows) if any((v or "").strip() for v in r)]  # 空の行は数えない(画面の版と同じ)
+    for i in filled[:_HEADER_SCAN]:
+        c, h = _partner_columns(rows[i])
+        if "number" in c or ("corp" in c and "name" in c):  # 登録番号の列が無くても、法人番号の列があれば見出し(0.3.15)
+            return rows, i, c, h
+    return rows, None, {}, []
 
 
 # ---- Excel のまま(.xlsx)の取引先の一覧(0.3.14) ----
@@ -750,25 +798,32 @@ def read_partners_file(data):
     return info
 
 
-_ROLE_JA = {"name": "名前", "number": "登録番号", "date": "取引日"}
+_ROLE_JA = {"name": "名前", "number": "登録番号", "date": "取引日", "corp": "法人番号"}
 
 
 def describe_columns(info):
     """read_partners_csv の結果から「どの列を使ったか」を1行に。決まった見出し(名前・登録番号・取引日)が1行目なら空。"""
     cols = info.get("columns") or {}
-    std = all(cols.get(r) == _ROLE_JA[r] for r in cols) and info.get("header_line") in (1, None)
+    std = (all(cols.get(r) == _ROLE_JA[r] for r in cols) and info.get("header_line") in (1, None)
+           and "corp" not in cols)  # 法人番号の列を使うときは必ず知らせる(0.3.15)
     many = (info.get("sheets") or 0) > 1  # Excel にシートが2つ以上あれば、どのシートを読んだかは必ず知らせる
-    if std and not many:
+    tab = info.get("delimiter") == "tab"  # タブ区切りで読んだことは必ず知らせる(0.3.16)
+    if std and not many and not tab:
         return ""
-    src = f"取引先の Excel のシート「{info.get('sheet')}」" if "sheet" in info else "取引先の CSV"
+    src = (f"取引先の Excel のシート「{info.get('sheet')}」" if "sheet" in info
+           else "取引先のタブ区切りの一覧" if tab else "取引先の CSV")
     if many:
         src += f"(シート {info['sheets']}つのうち最初のシート)"
     if std:
         return f"{src} を読みました"
-    used = "・".join(f"{_ROLE_JA[r]}={cols[r]}" for r in ("name", "number", "date") if r in cols)
+    used = "・".join(f"{_ROLE_JA[r]}={cols[r]}" for r in ("name", "number", "date", "corp") if r in cols)
     s = f"{src} は {info.get('header_line')}行目を見出しとして、{used} の列を使いました"
-    if "number" not in cols:
+    if "number" not in cols and "corp" in cols:
+        s += "(登録番号の列が無いので、法人の取引先は法人番号から作った T+法人番号 で確かめます)"
+    elif "number" not in cols:
         s += "(登録番号の列が無いので、全部の取引先が「番号の形が正しくない」になります)"
+    elif "corp" in cols:
+        s += "(登録番号の欄が空の行は法人番号から作った T+法人番号 で確かめ、法人番号と違う登録番号には印を付けます)"
     return s
 
 
@@ -783,6 +838,25 @@ NO_NUMBER_NOTE = ("登録番号の欄が空です。登録のない相手(免税
 
 def _blank(v):
     return v is None or str(v).strip() == ""
+
+
+# 法人番号の列(0.3.15)。法人の登録番号は「T+法人番号」(国税庁 インボイス制度 適格請求書発行事業者の登録番号)。
+# 会計ソフト・販売管理の取引先マスタには法人番号の列だけがあり、登録番号の欄が空の取引先が多い。その行を「登録のない相手」と
+# して扱うと、実は登録している法人の仕入れを経過措置の割合で計算してしまう。法人番号から T+法人番号 を作って公表データと照らす。
+# 登録番号も法人番号も入っている法人の行で、2つの番号が違えば写し間違いの恐れとして印を付ける
+def corporate_number(value):
+    """法人番号の欄を13桁の数字に整える。返り値 (13桁 or None, 使えない理由 or "")。空なら (None, "")"""
+    if _blank(value):
+        return None, ""
+    n, notes = normalize_regno(value)
+    if not n or any(x.startswith(_CHECK_DIGIT_NOTE) for x in notes):
+        return None, f"法人番号「{value}」は13桁の数字でないか、検査用数字が合いません。使っていません"
+    return n[1:], ""
+
+
+def _corp_note(corp, num):
+    return (f"登録番号の欄が空なので、法人番号 {corp} から作った {num} で確かめました(法人の登録番号は T+法人番号)。"
+            "一覧の登録番号の欄にこの番号を入れてください")
 
 
 def _upcoming_end(rec, on):
@@ -878,12 +952,23 @@ def check_partners(partners, records, on=None, limit=None):
                 "date": p.get("date", "") or "", "notes": list(p.get("notes") or []) + list(notes), "status": None, "public_name": "", "name_match": None,
                 "registration_date": "", "disposal_date": "", "expire_date": "", "update_date": "", "kind": "",
                 "deduction_rate": None, "trade_name": "", "popular_name": ""}
-        if _blank(p.get("registration_number")):
+        corp, corp_bad = corporate_number(p.get("corporate_number"))
+        if corp_bad:
+            item["notes"].append(corp_bad)
+        from_corp = bool(_blank(p.get("registration_number")) and corp and ("T" + corp) in records)
+        if from_corp:
+            num = item["number"] = "T" + corp
+            item["number_from_corporate"] = True
+            item["notes"] = [n for n in item["notes"] if n != "登録番号がありません"] + [_corp_note(corp, num)]
+        if _blank(p.get("registration_number")) and not from_corp:
             # 登録番号の欄が空 = 一覧の持ち主が「登録のない相手」として持っている取引先(0.3.8)。
             # 会計ソフトの書き出しでは免税事業者(一人親方など)の行が空のまま並ぶので、「形の誤り」として毎回騒がない。
             # 取引日があれば、その日の経過措置の割合を添える(登録のない相手からの仕入れ。インボイスQ&A 問113-3)
             item["status"] = "no_number"
             item["notes"] = [n for n in item["notes"] if n != "登録番号がありません"] + [NO_NUMBER_NOTE]
+            if corp:
+                item["corp_checked"] = True
+                item["notes"].append(f"法人番号 {corp} から作った T{corp} は公表データにありません(登録のない法人の可能性が高い)")
             pd = _to_date(p.get("date"))
             if pd:
                 item["notes"].append(f"取引日 {pd.isoformat()} の時点で判定")
@@ -939,12 +1024,18 @@ def check_partners(partners, records, on=None, limit=None):
             item["trade_name"] = rec.get("tradeName", "")
             item["popular_name"] = rec.get("popularName", "")
             _match_name(item)
+        # 登録番号と法人番号が両方ある法人の行で、2つが違う(0.3.15)。個人事業者の登録番号は法人番号ではないので見ない
+        if corp and item["number"] and not from_corp and item["number"][1:] != corp and item["kind"] != "個人":
+            item["corp_mismatch"] = corp
+            item["notes"].append(f"登録番号 {item['number']} が法人番号 {corp} と違います(法人の登録番号は T+法人番号 の T{corp})。"
+                                 "どちらかの写し間違いの恐れがあります")
         item["status_ja"] = STATUS_JA[item["status"]]
         results.append(item)
     _mark_same_number(results)
     for item in results:
         item["alert"] = (item["status"] in ALERT or item["name_match"] is False or bool(item.get("date_unreadable"))
-                         or bool(item.get("same_number_as")))
+                         or bool(item.get("same_number_as")) or bool(item.get("corp_mismatch"))
+                         or (bool(item.get("number_from_corporate")) and item["status"] == "registered"))
     return {"on": on.isoformat(), "results": results, "skipped": skipped,
             "summary": {s: sum(1 for r in results if r["status"] == s) for s in STATUS_JA},
             "alerts": sum(1 for r in results if r["alert"])}
