@@ -15,7 +15,7 @@ import json
 import re
 import unicodedata
 import zipfile
-from datetime import date
+from datetime import date, timedelta
 
 # Web-API機能利用規約 第6条の文言(そのまま。変えない)
 ATTRIBUTION_API = ("このサービスは、適格請求書発行事業者公表システムWeb-API機能を利用して取得した情報をもとに作成しているが、"
@@ -1070,6 +1070,30 @@ def _mark_same_number(results):
                           "どちらかの番号の写し間違いの恐れがあります(同じ相手の別の呼び名なら問題ありません)")
 
 
+# 公表の日付の訂正(0.3.17)。国税庁の更新は過去に遡ることがあり(差分データの訂正区分)、状態は同じままでも
+# 登録日・取消日・失効日が動くと、その間の日の取引の扱い(登録のある相手か・経過措置の割合)が変わる。
+# 前の版は状態だけを比べたので、失効のままで失効の日が早まった取引先は何も届かなかった
+DATE_FIELDS = (("registration_date", "登録年月日"), ("disposal_date", "取消年月日"), ("expire_date", "失効年月日"))
+
+
+def _date_changes(o, r):
+    """状態が同じ前回(o)と今回(r)の行で、公表の日付が変わったものを返す。どちらかが空の日付は比べない
+    (古い版の結果・データの取り方の違いで、版を上げた日に余計に届かないように)。登録中の取消・失効の予定は ending で届ける"""
+    out = []
+    for key, label in DATE_FIELDS:
+        if key != "registration_date" and r.get("status") == "registered":
+            continue
+        a, b = _to_date(o.get(key)), _to_date(r.get(key))
+        if not a or not b or a == b:
+            continue
+        lo, hi = min(a, b), max(a, b)
+        c = {"kind": "date", "name": r["name"], "number": r["number"], "field": label,
+             "before": a.isoformat(), "now": b.isoformat(), "from": lo.isoformat(),
+             "until": (hi - timedelta(days=1)).isoformat()}
+        out.append(c)
+    return out
+
+
 def diff_results(prev, cur):
     """前回と今回の結果を比べ、変わった取引先だけを返す(毎日の見張り)。"""
     def rows_of(res):
@@ -1145,6 +1169,8 @@ def diff_results(prev, cur):
             if r.get("ends_as"):
                 c["as"] = STATUS_JA.get(r["ends_as"], r["ends_as"])
             changes.append(c)
+        if status_of(o) == status_of(r):
+            changes.extend(_date_changes(o, r))
         # 今回の名称が空なのは「変わった」ではなく「載っていない」(個人事業者の氏名はダウンロードデータから削除される。
         # 公表サイト よくある質問 3-3・3-5)。Web-API の結果からダウンロードに切り替えた日に、名称の変更と誤って知らせない
         if o.get("public_name") and r.get("public_name") and o.get("public_name") != r.get("public_name"):
@@ -1163,7 +1189,7 @@ def diff_results(prev, cur):
 
 
 CHANGES_CSV_HEAD = ["名前", "登録番号", "区分", "変わったこと", "前回", "今回", "取消・失効の日", "確かめること"]
-_KIND_CHANGE_JA = {"status": "状態", "name": "公表の名称", "new": "一覧に追加", "removed": "一覧から外れた",
+_KIND_CHANGE_JA = {"date": "公表の日付", "status": "状態", "name": "公表の名称", "new": "一覧に追加", "removed": "一覧から外れた",
                    "ending": "これから登録が終わる", "trade_name": "公表の屋号", "popular_name": "公表の通称・旧姓"}
 
 
@@ -1188,13 +1214,20 @@ def changes_to_csv(res, attribution=None):
             todo = f"{c['since']} 以後の取引の請求書(登録番号・控除の扱い)を確かめる"
         elif c.get("kind") == "ending" and c.get("now"):
             todo = f"{c['now']} 以後の取引の請求書(登録番号・控除の扱い)を確かめる"
+        elif c.get("kind") == "date":
+            todo = f"{c.get('from')} から {c.get('until')} までの取引の請求書(登録番号・控除の扱い)を確かめる"
         elif c.get("kind") == "name":
             todo = "番号の取り違えか名称の変更かを取引先に確かめる"
         elif c.get("kind") in ("trade_name", "popular_name"):
             todo = "屋号・通称の変更か番号の取り違えかを確かめ、必要なら一覧の名前も直す"
-        w.writerow([_csv_cell(x) for x in (c.get("name"), c.get("number"), kind, _KIND_CHANGE_JA.get(c.get("kind"), c.get("kind")),
-                                           c.get("before", ""), c.get("now", ""),
-                                           c.get("since") or (c.get("now", "") if c.get("kind") == "ending" else ""), todo)])
+        what = _KIND_CHANGE_JA.get(c.get("kind"), c.get("kind"))
+        if c.get("kind") == "date":
+            what = f"公表の{c.get('field')}"
+        end = c.get("since") or (c.get("now", "") if c.get("kind") == "ending" else "")
+        if c.get("kind") == "date" and c.get("field") in ("取消年月日", "失効年月日"):
+            end = c.get("now", "")
+        w.writerow([_csv_cell(x) for x in (c.get("name"), c.get("number"), kind, what,
+                                           c.get("before", ""), c.get("now", ""), end, todo)])
     f = res.get("freshness") or {}
     if f.get("stale"):
         # 変わった取引先が0件でも「変化なし」と読まれないよう、古いことを CSV の中にも書く
