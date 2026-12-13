@@ -990,6 +990,26 @@
       alerts: results.filter(function (r) { return r.alert; }).length };
   }
 
+  // 公表の日付の訂正(Python の _date_changes と同じ。0.3.17)。状態が同じでも登録日・取消日・失効日が動いた日に1行で届ける。
+  // どちらかが空の日付は比べない。登録中の取消・失効の予定は ending で届ける
+  var DATE_FIELDS = [["registration_date", "登録年月日"], ["disposal_date", "取消年月日"], ["expire_date", "失効年月日"]];
+  function dayBefore(iso) {
+    var t = new Date(Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) - 86400000);
+    var mo = t.getUTCMonth() + 1, d = t.getUTCDate();
+    return t.getUTCFullYear() + "-" + (mo < 10 ? "0" : "") + mo + "-" + (d < 10 ? "0" : "") + d;
+  }
+  function dateChanges(o, r) {
+    var out = [];
+    DATE_FIELDS.forEach(function (f) {
+      if (f[0] !== "registration_date" && r.status === "registered") return;
+      var a = o[f[0]] ? toDate(String(o[f[0]])) : null, b = r[f[0]] ? toDate(String(r[f[0]])) : null;
+      if (!a || !b || a === b) return;
+      var lo = a < b ? a : b, hi = a < b ? b : a;
+      out.push({ kind: "date", name: r.name, number: r.number, field: f[1], before: a, now: b, from: lo, until: dayBefore(hi) });
+    });
+    return out;
+  }
+
   function diffResults(prev, cur) {
     function rowsOf(res) { return (res && res.results) || res || []; }
     // 同じ名前・番号で取引日だけ違う行を別々に比べる。取引日を持たない古い版の結果と比べるときは、取引日を見ない
@@ -1050,6 +1070,7 @@
         if (r.ends_as) e.as = STATUS_JA[r.ends_as] || r.ends_as;
         changes.push(e);
       }
+      if (statusOf(o) === statusOf(r)) dateChanges(o, r).forEach(function (c) { changes.push(c); });
       // 今回の名称が空なのは「載っていない」(個人事業者の氏名はダウンロードデータに無い)。名称の変更とは言わない
       if (o.public_name && r.public_name && o.public_name !== r.public_name) changes.push({ kind: "name", name: r.name, number: r.number, before: o.public_name, now: r.public_name });
       // 屋号・通称の変更(0.3.10)。0.3.9 までの結果には欄が無いので、版を上げた日に「変わった」と言わない
