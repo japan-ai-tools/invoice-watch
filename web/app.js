@@ -142,6 +142,7 @@
         if (c.kind === "new") s += "今回から加わった(" + c.now + ")";
         else if (c.kind === "removed") s += "一覧から外れた(前回 " + c.before + ")";
         else if (c.kind === "name") s += "公表の名称が「" + c.before + "」→「" + c.now + "」";
+        else if (c.kind === "date") s += "公表の" + c.field + "が " + c.before + " → " + c.now + "(国税庁の訂正など。" + c.from + " から " + c.until + " までの取引の請求書を確かめる)";
         else if (c.kind === "trade_name") s += "公表の屋号が「" + c.before + "」→「" + c.now + "」";
         else if (c.kind === "popular_name") s += "公表の通称・旧姓が「" + c.before + "」→「" + c.now + "」";
         else if (c.kind === "ending") s += c.now ? (c.now + " に" + (c.as || "登録が終わる") + "になると公表された(この日以後の請求書を確かめる)")
