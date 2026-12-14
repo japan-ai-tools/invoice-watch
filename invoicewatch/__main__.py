@@ -1,6 +1,6 @@
 """python -m invoicewatch 取引先.csv(または 取引先.xlsx) 公表データ [公表データ ...] [--source download|api] [--prev 前回.json | --state 見張り.json]
                         [--date 2026-11-11] [--out 今回.json] [--text] [--changes-csv 変わった取引先.csv]
-                        [--max-age 7] [--log 確認の記録.csv]
+                        [--max-age 7] [--log 確認の記録.csv] [--period 2026]
 python -m invoicewatch --demo   # 見本のデータで「前回から変わった取引先だけ」が出る所を見る(何も用意しなくてよい)
 
 --state を付けると、前回の結果をそのファイルから読み、今回の結果を同じファイルに書く(毎日の見張りがコマンド1つ)。
@@ -44,6 +44,8 @@ def main(argv=None):
     ap.add_argument("--max-age", type=int, default=None,
                     help="公表データの一番新しい更新日が、判定の日より この日数より古いと知らせる(--state の既定は 7・0 で止める)")
     ap.add_argument("--log", help="確認の記録(CSV)。毎回、取引先ごとに いつ・どの時点の公表データで・どう判定したかを書き足す(消さない)")
+    ap.add_argument("--period", help="期間の確かめ(年末・確定申告の前に): 2026 か 2026-01-01:2026-12-31。"
+                    "その期間のうち登録が無かった日のある取引先と、その日付・経過措置の割合を出す")
     ap.add_argument("--demo", action="store_true", help="見本のデータ(examples/demo/)で2日分を動かして見せる")
     a = ap.parse_args(argv)
     if a.demo:
@@ -69,7 +71,7 @@ def main(argv=None):
         records = merge_records(*(load_public_records(Path(f).read_bytes()) for f in files))
         n = count_records(records)
         print(f"invoicewatch: 公表データを読みました(登録番号 {n['numbers']}件・記録 {n['records']}件・ファイル {len(files)}つ)", file=sys.stderr)
-        res = check_partners(partners, records, on=a.date)
+        res = check_partners(partners, records, on=a.date, period=a.period)
         max_age = a.max_age if a.max_age is not None else (7 if a.state else 0)
         res["freshness"] = freshness(records, on=res["on"], max_age=max_age, names=[Path(f).name for f in files])
         if res["freshness"]["stale"]:
