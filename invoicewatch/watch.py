@@ -439,10 +439,27 @@ def freshness(records, on=None, max_age=7, names=()):
 
 
 def _pick(records):
-    """最新の記録を1つ選ぶ(latest=1 を優先、次に更新年月日の新しいもの)。"""
-    def key(r):
-        return (r.get("latest") == "1", _to_date(r.get("updateDate")) or date.min)
-    return max(records, key=key)
+    """最新の記録を1つ選ぶ(latest=1 を優先、次に更新年月日の新しいもの。同じなら後から重ねた記録)。"""
+    def key(ir):
+        i, r = ir
+        return (r.get("latest") == "1", _to_date(r.get("updateDate")) or date.min, i)
+    return max(enumerate(records), key=key)[1]
+
+
+def _periods(records):
+    """登録の期間ごとに1つの記録にまとめる(0.3.18)。同じ登録年月日の記録は同じ登録の期間の古い版・新しい版
+    (全件データの上に重ねた差分の取消・失効、Web-API の履歴の名称の変更 など)なので、その中の最新(_pick)だけを残す。
+    登録年月日の違う記録は再登録の別の期間として残す。前の版は古い版の記録も期間として見たので、
+    全件データ+差分で取消になった取引先の、取消の日より後の取引日を「登録中」と答えていた"""
+    groups, order = {}, []
+    for r in records:
+        k = _to_date(r.get("registrationDate"))
+        k = k.isoformat() if k else ("", id(r))
+        if k not in groups:
+            groups[k] = []
+            order.append(k)
+        groups[k].append(r)
+    return [_pick(groups[k]) for k in order]
 
 
 def status_on(rec, on):
@@ -471,6 +488,8 @@ def status_on(rec, on):
 
 def _choose(records, day, by_date):
     """判定に使う記録を選ぶ。取引日があり履歴が複数なら、その日に登録中だった期間の記録を優先する(再登録した事業者)。"""
+    if by_date and len(records) > 1:
+        records = _periods(records)
     if by_date and len(records) > 1:
         hits = [r for r in records if status_on(r, day) == "registered"]
         if hits:
@@ -937,8 +956,89 @@ def _match_name(item):
         item["notes"].append("公表データに名称がありません(個人事業者はダウンロードデータで氏名が空)。名称は目で確かめてください")
 
 
-def check_partners(partners, records, on=None, limit=None):
-    """取引先ごとの状態を返す。on: 判定する日(既定は今日)。limit: 確かめる件数の上限(無料の版で使う)。"""
+_PERIOD_RE = re.compile(r"^\s*(\S+?)\s*(?::|〜|~|～|\.\.)\s*(\S+)\s*$")
+INVOICE_START = "2023-10-01"  # インボイス制度の始まり。これより前の日は登録の有無を見ない
+
+
+def parse_period(text):
+    """期間の指定(0.3.18)。「2026」(その年の1月1日〜12月31日)か「2026-01-01:2026-12-31」(〜・.. でもよい)。
+    返り値 (始め, 終わり) の date。読めない・始めが終わりより後なら ValueError。
+    インボイス制度の前(2023-10-01 より前)は見ないので、始めを 2023-10-01 にそろえる"""
+    t = unicodedata.normalize("NFKC", str(text or "")).strip()
+    if re.fullmatch(r"20[0-9]{2}", t):
+        a, b = date(int(t), 1, 1), date(int(t), 12, 31)
+    else:
+        m = _PERIOD_RE.match(t)
+        a, b = (_to_date(m.group(1)), _to_date(m.group(2))) if m else (None, None)
+        if not a or not b:
+            raise ValueError(f"期間「{text}」が読めません。2026 か 2026-01-01:2026-12-31 の形で書いてください")
+    if a > b:
+        raise ValueError(f"期間「{text}」の始めが終わりより後です")
+    start = max(a, _to_date(INVOICE_START))
+    if start > b:
+        raise ValueError(f"期間「{text}」はインボイス制度(2023-10-01〜)の前です")
+    return start, b
+
+
+def period_gaps(recs, start, end):
+    """登録番号1つの公表の記録(履歴を含む)で、期間 start〜end のうち登録が無かった日の区間を返す(0.3.18)。
+    区間ごとに {"from", "until", "status"(取消・失効・登録日より前), "rates"(経過措置の割合ごとの区切り)}。
+    登録・取消・失効の日と経過措置の区切りの日で期間を分け、各区間の初日の状態を取引日と同じ決まり(_choose・status_on)で見る。
+    日付が無く決められない記録・削除された記録が区間の判定に使われたら None(決めつけない)"""
+    cuts = {start, end + timedelta(days=1)}
+    for r in recs:
+        for k in ("registrationDate", "disposalDate", "expireDate"):
+            d = _to_date(r.get(k))
+            if d and start < d <= end:
+                cuts.add(d)
+    for a, _b, _r in TRANSITIONAL:
+        d = _to_date(a)
+        if start < d <= end:
+            cuts.add(d)
+    d = _to_date(TRANSITIONAL_END) + timedelta(days=1)
+    if start < d <= end:
+        cuts.add(d)
+    cuts = sorted(cuts)
+    segs = []
+    for lo, nx in zip(cuts, cuts[1:]):
+        st = status_on(_choose(recs, lo, True), lo)
+        if st in ("no_date", "deleted"):
+            return None
+        segs.append((lo, nx - timedelta(days=1), st))
+    gaps = []
+    for lo, hi, st in segs:
+        if st == "registered":
+            continue
+        rate = transitional_rate(lo)
+        rate = rate["rate"] if rate else None
+        if gaps and gaps[-1]["status"] == st and _to_date(gaps[-1]["until"]) + timedelta(days=1) == lo:
+            g = gaps[-1]
+            g["until"] = hi.isoformat()
+            if g["rates"][-1]["rate"] == rate:
+                g["rates"][-1]["until"] = hi.isoformat()
+            else:
+                g["rates"].append({"from": lo.isoformat(), "until": hi.isoformat(), "rate": rate})
+        else:
+            gaps.append({"from": lo.isoformat(), "until": hi.isoformat(), "status": st,
+                         "rates": [{"from": lo.isoformat(), "until": hi.isoformat(), "rate": rate}]})
+    for g in gaps:
+        g["status_ja"] = STATUS_JA[g["status"]]
+    return gaps
+
+
+def gap_note(g):
+    """登録が無かった区間の1行(報告・CSV のメモ・画面で同じ文)"""
+    rates = "・".join((f"{x['from']}〜{x['until']} は{x['rate']}%" if x["rate"] else f"{x['from']}〜{x['until']} は経過措置の後で控除できない")
+                     for x in g["rates"])
+    return (f"{g['from']}〜{g['until']} は登録がありません({g['status_ja']})。この間に課税仕入れをした請求書は登録のない相手からのものです"
+            f"(控除は経過措置で {rates}。国税庁 インボイスQ&A 問113-3)")
+
+
+def check_partners(partners, records, on=None, limit=None, period=None):
+    """取引先ごとの状態を返す。on: 判定する日(既定は今日)。limit: 確かめる件数の上限(無料の版で使う)。
+    period: (始め, 終わり) の date か parse_period の文字(0.3.18)。渡すと、その期間のうち登録が無かった日の区間を gaps に出す"""
+    if isinstance(period, str):
+        period = parse_period(period)
     on = on or date.today()
     if isinstance(on, str):
         on = _to_date(on) or date.today()
@@ -1024,6 +1124,14 @@ def check_partners(partners, records, on=None, limit=None):
             item["trade_name"] = rec.get("tradeName", "")
             item["popular_name"] = rec.get("popularName", "")
             _match_name(item)
+            if period:
+                gaps = period_gaps(records[num], *period)
+                if gaps is None:
+                    item["period_unknown"] = True
+                    item["notes"].append(f"期間 {period[0].isoformat()}〜{period[1].isoformat()} の登録の有無は、公表データの日付が無く決められません")
+                elif gaps:
+                    item["gaps"] = gaps
+                    item["notes"].extend(gap_note(g) for g in gaps)
         # 登録番号と法人番号が両方ある法人の行で、2つが違う(0.3.15)。個人事業者の登録番号は法人番号ではないので見ない
         if corp and item["number"] and not from_corp and item["number"][1:] != corp and item["kind"] != "個人":
             item["corp_mismatch"] = corp
@@ -1035,10 +1143,15 @@ def check_partners(partners, records, on=None, limit=None):
     for item in results:
         item["alert"] = (item["status"] in ALERT or item["name_match"] is False or bool(item.get("date_unreadable"))
                          or bool(item.get("same_number_as")) or bool(item.get("corp_mismatch"))
-                         or (bool(item.get("number_from_corporate")) and item["status"] == "registered"))
-    return {"on": on.isoformat(), "results": results, "skipped": skipped,
-            "summary": {s: sum(1 for r in results if r["status"] == s) for s in STATUS_JA},
-            "alerts": sum(1 for r in results if r["alert"])}
+                         or (bool(item.get("number_from_corporate")) and item["status"] == "registered")
+                         or bool(item.get("gaps")) or bool(item.get("period_unknown")))
+    out = {"on": on.isoformat(), "results": results, "skipped": skipped,
+           "summary": {s: sum(1 for r in results if r["status"] == s) for s in STATUS_JA},
+           "alerts": sum(1 for r in results if r["alert"])}
+    if period:
+        out["period"] = {"from": period[0].isoformat(), "until": period[1].isoformat(),
+                         "gaps": sum(1 for r in results if r.get("gaps"))}
+    return out
 
 
 def _mark_same_number(results):
