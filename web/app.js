@@ -100,10 +100,15 @@
     $("msg").textContent = prev ? "" : "この端末に、判定する日より前の結果がありません";
     this.textContent = prev ? "この端末の前回(" + prev.on + ")を使います" : "この端末の前回を使う";
   });
+  // 期間の確かめ(0.3.19): 「去年」「今年」は判定する日の年で入れる(暦年。事業年度は手で書く)
+  function yearOf() { var v = $("onDate").value; return /^\d{4}/.test(v) ? +v.slice(0, 4) : new Date().getFullYear(); }
+  $("lastYearBtn").addEventListener("click", function () { $("period").value = String(yearOf() - 1); });
+  $("thisYearBtn").addEventListener("click", function () { $("period").value = String(yearOf()); });
   $("sampleBtn").addEventListener("click", function () {
     $("partnersText").value = SAMPLE_PARTNERS;
     $("recordsText").value = JSON.stringify(SAMPLE_RECORDS, null, 1);
     $("onDate").value = "2026-11-11";
+    $("period").value = "2026";   // 見本では期間の確かめも見せる(途中で取消・失効した2件が並ぶ)
   });
 
   function el(tag, text, cls) { var e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
@@ -133,6 +138,17 @@
       tb.appendChild(tr);
     });
     $("skipped").textContent = res.skipped ? ("無料の版は先頭の " + IW.FREE_LIMIT + " 件まで。残り " + res.skipped + " 件は確かめていません。") : "";
+    // 期間の確かめの欄(0.3.19)。文は Python の報告と同じ(IW.periodLines)
+    var pb = $("periodBox"), pl = IW.periodLines(res), pg = $("periodGaps"); pg.textContent = "";
+    if (pl.length) {
+      pb.hidden = false;
+      $("periodHead").textContent = pl[0].replace(/^■ /, "");
+      pl.slice(1).forEach(function (line) {
+        if (/^  - /.test(line)) pg.appendChild(el("li", line.replace(/^  - /, "")));
+      });
+      $("periodNote").textContent = pl.length > 1 ? pl[pl.length - 1].trim() : "";
+      if (res.period.gaps) sm.insertBefore(el("span", "期間中に登録の無い日 " + res.period.gaps + " 件", "pill alert"), sm.children[1] || null);
+    } else pb.hidden = true;
     var cb = $("changesBox"), ul = $("changes"); ul.textContent = "";
     if (changes) {
       cb.hidden = false;
@@ -162,7 +178,8 @@
       if (!partners.length) throw new Error("取引先の一覧が空です(1行目は見出し: 名前,登録番号,取引日)");
       if (!$("recordsText").value.trim()) throw new Error("国税庁の公表データを入れてください");
       var records = (fileRecords && $("recordsText").value === fileNote) ? fileRecords : IW.loadPublicRecords($("recordsText").value);
-      var res = IW.checkPartners(partners, records, $("onDate").value, IW.FREE_LIMIT);
+      var period = $("period").value.trim();
+      var res = IW.checkPartners(partners, records, $("onDate").value, IW.FREE_LIMIT, period || null);
       var changes = prev ? IW.diffResults(prev, res) : null;
       last = res; store(res); refreshStoreButtons();
       render(res, changes);
