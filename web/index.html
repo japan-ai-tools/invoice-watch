@@ -75,6 +75,9 @@ footer a, .note a { color: var(--accent); }
   <div class="row">
     <label for="onDate" style="margin:0">判定する日</label> <input type="date" id="onDate">
   </div>
+  <label for="period">期間の確かめ(任意・年末や確定申告の前に)</label>
+  <div class="row"><input type="text" id="period" inputmode="numeric" autocomplete="off" placeholder="2026 か 2026-04-01:2027-03-31" style="font-size:15px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);min-width:12em;max-width:100%"> <button class="sub" id="lastYearBtn" type="button">去年</button> <button class="sub" id="thisYearBtn" type="button">今年</button></div>
+  <p class="note">入れると、この期間のうち登録の無かった日がある取引先(途中で取消・失効した・途中から登録した)を、日付と経過措置の割合つきで並べます。事業年度は 2026-04-01:2027-03-31、和暦は 令和8年4月1日〜令和9年3月31日 の形でも書けます。空なら判定する日の1日だけを見ます。</p>
   <label for="prevFile">前回の結果(任意・この画面で保存した JSON)</label>
   <div class="row"><input type="file" id="prevFile" accept=".json,application/json"> <button class="sub" id="usePrevBtn" type="button" disabled>この端末の前回を使う</button> <button class="sub" id="clearBtn" type="button" disabled>この端末の記録を消す</button></div>
   <div class="row" style="margin-top:10px"><button id="runBtn" type="button">確かめる</button></div>
@@ -84,6 +87,7 @@ footer a, .note a { color: var(--accent); }
 <section class="card" id="resultCard" hidden>
   <h2>結果 <span class="note" id="resultOn"></span></h2>
   <div class="summary" id="summary"></div>
+  <div id="periodBox" hidden><h2 id="periodHead"></h2><ul class="changes" id="periodGaps"></ul><p class="note" id="periodNote"></p></div>
   <div id="changesBox" hidden><h2>前回から変わった取引先</h2><ul class="changes" id="changes"></ul></div>
   <div class="tablewrap"><table>
     <thead><tr><th>名前</th><th>登録番号</th><th>状態</th><th>公表の名称</th><th>メモ</th></tr></thead>
