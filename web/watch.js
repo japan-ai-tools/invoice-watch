@@ -650,7 +650,8 @@
     var best = null;
     records.forEach(function (r) {
       var k = [r.latest === "1" ? 1 : 0, toDate(r.updateDate) || "0000-00-00"];
-      if (!best || k[0] > best.k[0] || (k[0] === best.k[0] && k[1] > best.k[1])) best = { r: r, k: k };
+      // 同じなら後から重ねた記録(Python の _pick と同じ。0.3.18)
+      if (!best || k[0] > best.k[0] || (k[0] === best.k[0] && k[1] >= best.k[1])) best = { r: r, k: k };
     });
     return best.r;
   }
@@ -668,7 +669,19 @@
   }
 
   // 取引日があり履歴が複数なら、その日に登録中だった期間の記録を優先する(再登録した事業者)
+  // 登録の期間ごとに1つの記録にまとめる(Python の _periods と同じ。0.3.18)。同じ登録年月日の記録は同じ期間の古い版・新しい版なので最新だけ
+  function periods(records) {
+    var groups = {}, order = [];
+    records.forEach(function (r, i) {
+      var k = toDate(r.registrationDate) || ("\0" + i);
+      if (!groups[k]) { groups[k] = []; order.push(k); }
+      groups[k].push(r);
+    });
+    return order.map(function (k) { return pick(groups[k]); });
+  }
+
   function choose(records, day, byDate) {
+    if (byDate && records.length > 1) records = periods(records);
     if (byDate && records.length > 1) {
       var hits = records.filter(function (r) { return statusOn(r, day) === "registered"; });
       if (hits.length) return pick(hits);
@@ -894,8 +907,83 @@
     }
   }
 
-  function checkPartners(partners, records, on, limit) {
+  // 期間の確かめ(Python の parse_period・period_gaps・gap_note と同じ。0.3.18)
+  var INVOICE_START = "2023-10-01";
+  function dayAfter(iso) {
+    var t = new Date(Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) + 86400000);
+    var mo = t.getUTCMonth() + 1, d = t.getUTCDate();
+    return t.getUTCFullYear() + "-" + (mo < 10 ? "0" : "") + mo + "-" + (d < 10 ? "0" : "") + d;
+  }
+  function parsePeriod(text) {
+    var t = nfkc(text == null ? "" : String(text)).trim(), a, b;
+    if (/^20[0-9]{2}$/.test(t)) { a = t + "-01-01"; b = t + "-12-31"; }
+    else {
+      var m = /^\s*(\S+?)\s*(?::|〜|~|～|\.\.)\s*(\S+)\s*$/.exec(t);
+      a = m ? toDate(m[1]) : null; b = m ? toDate(m[2]) : null;
+      if (!a || !b) throw new Error("期間「" + text + "」が読めません。2026 か 2026-01-01:2026-12-31 の形で書いてください");
+    }
+    if (a > b) throw new Error("期間「" + text + "」の始めが終わりより後です");
+    var start = a < INVOICE_START ? INVOICE_START : a;
+    if (start > b) throw new Error("期間「" + text + "」はインボイス制度(2023-10-01〜)の前です");
+    return [start, b];
+  }
+  function periodGaps(recs, start, end) {
+    var endNext = dayAfter(end), cutSet = {};
+    cutSet[start] = 1; cutSet[endNext] = 1;
+    function add(d) { if (d && d > start && d <= end) cutSet[d] = 1; }
+    recs.forEach(function (r) { add(toDate(r.registrationDate)); add(toDate(r.disposalDate)); add(toDate(r.expireDate)); });
+    TRANSITIONAL.forEach(function (t) { add(t[0]); });
+    add(dayAfter(TRANSITIONAL_END));
+    var cuts = Object.keys(cutSet).sort(), segs = [];
+    for (var i = 0; i + 1 < cuts.length; i++) {
+      var st = statusOn(choose(recs, cuts[i], true), cuts[i]);
+      if (st === "no_date" || st === "deleted") return null;
+      segs.push([cuts[i], dayBefore(cuts[i + 1]), st]);
+    }
+    var gaps = [];
+    segs.forEach(function (sg) {
+      if (sg[2] === "registered") return;
+      var tr = transitionalRate(sg[0]), rate = tr ? tr.rate : null, g = gaps[gaps.length - 1];
+      if (g && g.status === sg[2] && dayAfter(g.until) === sg[0]) {
+        g.until = sg[1];
+        var last = g.rates[g.rates.length - 1];
+        if (last.rate === rate) last.until = sg[1];
+        else g.rates.push({ from: sg[0], until: sg[1], rate: rate });
+      } else {
+        gaps.push({ from: sg[0], until: sg[1], status: sg[2], rates: [{ from: sg[0], until: sg[1], rate: rate }] });
+      }
+    });
+    gaps.forEach(function (g) { g.status_ja = STATUS_JA[g.status]; });
+    return gaps;
+  }
+  function gapNote(g) {
+    var rates = g.rates.map(function (x) {
+      return x.rate ? x.from + "〜" + x.until + " は" + x.rate + "%" : x.from + "〜" + x.until + " は経過措置の後で控除できない";
+    }).join("・");
+    return g.from + "〜" + g.until + " は登録がありません(" + g.status_ja + ")。この間に課税仕入れをした請求書は登録のない相手からのものです" +
+      "(控除は経過措置で " + rates + "。国税庁 インボイスQ&A 問113-3)";
+  }
+
+  // 期間の確かめの欄(Python の format_text の「■ 期間 …」の段と同じ文。0.3.19 画面の欄)。期間を指定していなければ空の配列
+  function who(name, number, kind) {
+    return ((name || "(名前なし)") + (kind === "個人" ? "(個人事業者)" : "") + " " + (number || "")).replace(/\s+$/, "");
+  }
+  function periodLines(res) {
+    var per = res && res.period;
+    if (!per) return [];
+    var gapped = res.results.filter(function (r) { return r.gaps; });
+    var out = ["■ 期間 " + per.from + "〜" + per.until + " に登録の無い日があった取引先: " + gapped.length + "件" +
+      (gapped.length ? "" : "(全員 期間中ずっと登録中か、登録番号なし)")];
+    gapped.forEach(function (r) {
+      out.push("  - " + who(r.name, r.number, r.kind) + ": " + r.gaps.map(function (g) { return g.from + "〜" + g.until + "(" + g.status_ja + ")"; }).join("、"));
+    });
+    if (gapped.length) out.push("  この間に課税仕入れをした請求書は、登録のない相手からのものです(割合は下の要確認の欄)");
+    return out;
+  }
+
+  function checkPartners(partners, records, on, limit, period) {
     on = toDate(on) || today();
+    if (typeof period === "string") period = parsePeriod(period);
     var results = [], skipped = 0;
     partners.forEach(function (p, i) {
       if (limit != null && i >= limit) { skipped++; return; }
@@ -966,6 +1054,16 @@
         item.trade_name = rec.tradeName || "";
         item.popular_name = rec.popularName || "";
         matchName(item);
+        if (period) {
+          var gaps = periodGaps(records[num], period[0], period[1]);
+          if (gaps === null) {
+            item.period_unknown = true;
+            item.notes.push("期間 " + period[0] + "〜" + period[1] + " の登録の有無は、公表データの日付が無く決められません");
+          } else if (gaps.length) {
+            item.gaps = gaps;
+            gaps.forEach(function (g) { item.notes.push(gapNote(g)); });
+          }
+        }
       }
       // 登録番号と法人番号が両方ある法人の行で、2つが違う(0.3.15)。個人事業者の登録番号は法人番号ではないので見ない
       if (corp && item.number && !fromCorp && item.number.slice(1) !== corp && item.kind !== "個人") {
@@ -980,14 +1078,16 @@
     results.forEach(function (item) {
       item.alert = !!ALERT[item.status] || item.name_match === false || !!item.date_unreadable ||
         !!(item.same_number_as && item.same_number_as.length) || !!item.corp_mismatch ||
-        (!!item.number_from_corporate && item.status === "registered");
+        (!!item.number_from_corporate && item.status === "registered") || !!item.gaps || !!item.period_unknown;
     });
     var summary = {};
     Object.keys(STATUS_JA).forEach(function (s) {
       summary[s] = results.filter(function (r) { return r.status === s; }).length;
     });
-    return { on: on, results: results, skipped: skipped, summary: summary,
+    var out = { on: on, results: results, skipped: skipped, summary: summary,
       alerts: results.filter(function (r) { return r.alert; }).length };
+    if (period) out.period = { from: period[0], until: period[1], gaps: results.filter(function (r) { return r.gaps; }).length };
+    return out;
   }
 
   // 公表の日付の訂正(Python の _date_changes と同じ。0.3.17)。状態が同じでも登録日・取消日・失効日が動いた日に1行で届ける。
@@ -1107,7 +1207,7 @@
 
   var api = { decodeBytes: decodeBytes, toDate: toDate, ATTRIBUTION_API: ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD: ATTRIBUTION_DOWNLOAD, FREE_LIMIT: FREE_LIMIT,
     STATUS_JA: STATUS_JA, normalizeRegno: normalizeRegno, isExcelDamaged: isExcelDamaged, loadPublicRecords: loadPublicRecords,
-    loadPartnersCsv: loadPartnersCsv, readPartnersCsv: readPartnersCsv, describeColumns: describeColumns, checkPartners: checkPartners, diffResults: diffResults,
+    loadPartnersCsv: loadPartnersCsv, readPartnersCsv: readPartnersCsv, describeColumns: describeColumns, checkPartners: checkPartners, parsePeriod: parsePeriod, periodGaps: periodGaps, periodLines: periodLines, diffResults: diffResults,
     resultsToCsv: resultsToCsv, parseCsv: parseCsv, mergeRecords: mergeRecords, countRecords: countRecords,
     readDownloadZip: readDownloadZip, readXlsxRows: readXlsxRows, partnersFileText: partnersFileText, readPartnersFile: readPartnersFile, loadPublicRecordsBytes: loadPublicRecordsBytes, DOWNLOAD_COLUMNS: DOWNLOAD_COLUMNS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
