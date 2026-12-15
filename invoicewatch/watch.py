@@ -386,6 +386,133 @@ def load_public_records(data):
     return out
 
 
+# 取引先の番号だけを読む(0.3.20)。全件データは法人の5ファイル+個人などのファイルで数百万行あり、前の版は全部を
+# 1つの文字にしてから全行を記録(dict)にしていたので、ふつうのパソコンではメモリが足りず止まる恐れがあった。
+# 取引先の一覧で使う番号(登録番号の欄と T+法人番号)の行だけを記録にし、ほかの行は日付(データの新しさ)だけを見て捨てる。
+# 判定の答えは全部を読んだときと同じ(判定は取引先の番号の記録しか使わない)
+_ISO_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def partner_numbers(partners):
+    """取引先の一覧で照らす登録番号の集まり(登録番号の欄を整えた番号と、法人番号の列から作る T+法人番号)。0.3.20"""
+    keep = set()
+    for p in partners or []:
+        n, _ = normalize_regno(p.get("registration_number"))
+        if n:
+            keep.add(n)
+        c, _ = corporate_number(p.get("corporate_number"))
+        if c:
+            keep.add("T" + c)
+    return keep
+
+
+def _row_day(cols):
+    """ダウンロードの1行の日付(data_as_of と同じ決まり: 更新年月日、無ければ登録・取消・失効の日の新しい方)。YYYY-MM-DD の文字か ''"""
+    u = cols[8].strip()
+    if u:
+        if _ISO_DAY.fullmatch(u):
+            return u
+        d = _to_date(u)
+        if d:
+            return d.isoformat()
+    best = ""
+    for i in (7, 9, 10):
+        v = cols[i].strip()
+        if not v:
+            continue
+        if not _ISO_DAY.fullmatch(v):
+            d = _to_date(v)
+            v = d.isoformat() if d else ""
+        if v > best:
+            best = v
+    return best
+
+
+def _scan_rows(lines, keep, out, stats, where=""):
+    """見出しの無いダウンロード CSV を1行ずつ読み、keep の番号の行だけを記録にする。列の数が違う行があれば止める"""
+    for i, cols in enumerate(csv.reader(lines), 1):
+        if not cols or not any(c.strip() for c in cols):
+            continue
+        if len(cols) != len(DOWNLOAD_COLUMNS):
+            raise ValueError(f"ダウンロードの CSV {where}の {i}行目が {len(cols)}列です(24列のはず)。国税庁のファイルの形が変わった可能性があります")
+        stats["rows"] += 1
+        day = _row_day(cols)
+        if day > stats["as_of"]:
+            stats["as_of"] = day
+        n = cols[1].strip()
+        if not (len(n) == 14 and n[0] == "T" and n[1:].isdigit()):
+            n, _ = normalize_regno(n)
+        if n and n in keep:
+            r = _record(dict(zip(DOWNLOAD_COLUMNS, cols)))
+            if r:
+                out.setdefault(r["number"], []).append(r)
+                stats["kept"] += 1
+
+
+def load_public_file(path, keep=None, stats=None):
+    """公表データのファイル(ZIP・CSV・JSON)を読む。keep(登録番号の集まり)を渡すと、その番号の記録だけを残す(0.3.20)。
+    ダウンロードの ZIP は中の CSV を1行ずつ読むので、全件データ(数百万行)でもメモリをほとんど使わない。
+    stats(dict)を渡すと {"rows": 読んだ行, "kept": 残した記録, "as_of": 捨てた行も含めた一番新しい日付} を足していく。
+    返り値は load_public_records と同じ形。取引先の番号が1件も無くても、データが読めていれば空の dict(止めない)"""
+    if stats is None:
+        stats = {}
+    for k, v in (("rows", 0), ("kept", 0), ("as_of", "")):
+        stats.setdefault(k, v)
+    path = str(path)
+    if keep is None:
+        recs = load_public_records(_read_bytes(path))
+        stats["rows"] += sum(len(v) for v in recs.values())
+        stats["kept"] += sum(len(v) for v in recs.values())
+        day = data_as_of(recs)
+        if day > stats["as_of"]:
+            stats["as_of"] = day
+        return recs
+    out = {}
+    with open(path, "rb") as f:
+        head = f.read(2)
+    if head == b"PK":
+        with zipfile.ZipFile(path) as z:
+            names = [n for n in sorted(z.namelist()) if n.lower().endswith(".csv")]
+            if not names:
+                raise ValueError("ZIP の中に CSV がありません(CSV 形式のファイルを選んでください)")
+            with z.open(names[0]) as m:
+                first = io.TextIOWrapper(m, encoding="utf-8-sig", newline="").readline()
+            if not _DL_ROW.match(first.lstrip("\ufeff")):
+                # ダウンロードの形でない ZIP(見出しつき CSV など)は前の版と同じ読み方で読んでから絞る
+                return _keep_only(load_public_records(_read_bytes(path)), keep, stats)
+            before = stats["rows"]
+            for n in names:
+                with z.open(n) as m:
+                    _scan_rows(io.TextIOWrapper(m, encoding="utf-8-sig", newline=""), keep, out, stats, where=f"({n})")
+            if stats["rows"] == before:
+                raise ValueError("公表データから登録番号を1件も読めませんでした。ファイルの中身と形を確かめてください")
+            return out
+    text = decode_text(_read_bytes(path))
+    t = text.lstrip("\ufeff").strip()
+    if _DL_ROW.match(t):
+        before = stats["rows"]
+        _scan_rows(io.StringIO(t), keep, out, stats)
+        if stats["rows"] == before:
+            raise ValueError("公表データから登録番号を1件も読めませんでした。ファイルの中身と形を確かめてください")
+        return out
+    return _keep_only(load_public_records(text), keep, stats)
+
+
+def _read_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def _keep_only(recs, keep, stats):
+    stats["rows"] += sum(len(v) for v in recs.values())
+    day = data_as_of(recs)
+    if day > stats["as_of"]:
+        stats["as_of"] = day
+    out = {n: v for n, v in recs.items() if n in keep}
+    stats["kept"] += sum(len(v) for v in out.values())
+    return out
+
+
 def merge_records(*parts):
     """全件データの上に差分データを重ねる(古い順に渡す)。同じ番号の記録は履歴として全部残し、
     判定では最新(最新履歴=1・更新年月日の新しいもの)を使う"""
@@ -423,7 +550,7 @@ def date_in_name(name):
     return max(found) if found else None
 
 
-def freshness(records, on=None, max_age=7, names=()):
+def freshness(records, on=None, max_age=7, names=(), as_of=""):
     """公表データが古すぎないか(差分の取得が止まると、見張りは「変化なし」と言い続けてしまう)。
     データの日付 = 記録の一番新しい更新年月日と、ファイル名の日付(diff_20261112.zip など)の新しい方。
     返り値: {"data_as_of", "age_days", "max_age", "stale"}。max_age が 0 か None なら stale は常に False。
@@ -431,7 +558,8 @@ def freshness(records, on=None, max_age=7, names=()):
     on = on or date.today()
     if isinstance(on, str):
         on = _to_date(on) or date.today()
-    days = [d for d in [_to_date(data_as_of(records))] + [date_in_name(n) for n in names] if d]
+    # as_of: 取引先の番号だけを読んだとき(0.3.20)、捨てた行も含めた一番新しい日付(load_public_file の stats["as_of"])
+    days = [d for d in [_to_date(data_as_of(records)), _to_date(as_of)] + [date_in_name(n) for n in names] if d]
     as_of = max(days).isoformat() if days else ""
     age = (on - _to_date(as_of)).days if as_of else None
     stale = bool(max_age) and age is not None and age > max_age
