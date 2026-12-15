@@ -71,26 +71,41 @@
     }).catch(function (e) { $("msg").textContent = f.name + ": " + (e.message || e); });
   });
   // 公表データのファイル(ZIP・見出しの無いダウンロード CSV・JSON・見出しつき CSV)。複数を選ぶと全件の上に差分を重ねる
-  var fileRecords = null, fileNote = "";
+  // 0.3.21: 選んだ時には読まない。「確かめる」の時に、取引先の一覧の番号の行だけを少しずつ読む(全件データ・数百万行でも止まらない)
+  var recordFiles = null, fileNote = "", fileCache = null;
   function fileOrder(a, b) {
     var fa = /all/i.test(a.name) ? 0 : 1, fb = /all/i.test(b.name) ? 0 : 1;   // 全件(h_all…)を先、次に名前(日付)の順
     return fa - fb || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   }
+  function mb(n) { return n >= 1048576 ? (Math.round(n / 104857.6) / 10) + "MB" : Math.max(1, Math.round(n / 1024)) + "KB"; }
   $("recordsFile").addEventListener("change", function () {
     var files = Array.prototype.slice.call(this.files || []).sort(fileOrder);
     if (!files.length) return;
-    fileRecords = null; $("msg").textContent = "読み込み中…";
-    Promise.all(files.map(function (f) {
-      return f.arrayBuffer().then(IW.loadPublicRecordsBytes).catch(function (e) { throw new Error(f.name + ": " + (e.message || e)); });
-    })).then(function (parts) {
-      fileRecords = IW.mergeRecords.apply(null, parts);
-      var c = IW.countRecords(fileRecords);
-      fileNote = "(ファイル " + files.length + "個から読み込み済み: 登録番号 " + c.numbers + "件・記録 " + c.records + "件)";
-      $("recordsText").value = fileNote;
-      $("msg").textContent = "";
-    }).catch(function (e) { fileRecords = null; $("msg").textContent = e.message || String(e); });
+    recordFiles = files; fileCache = null;
+    var size = files.reduce(function (a, f) { return a + f.size; }, 0);
+    fileNote = "(ファイル " + files.length + "個・" + mb(size) + " を選びました。「確かめる」で、取引先の番号の行だけを読みます)";
+    $("recordsText").value = fileNote;
+    $("msg").textContent = "";
   });
-  $("recordsText").addEventListener("input", function () { fileRecords = null; });
+  // 選んだファイルを、取引先の番号の行だけ読む。同じ番号の集まりなら前に読んだ物を使う
+  function readRecordFiles(keep) {
+    var key = Object.keys(keep).sort().join(",");
+    if (fileCache && fileCache.key === key) return Promise.resolve(fileCache);
+    var stats = {}, parts = [], chain = Promise.resolve();
+    recordFiles.forEach(function (f, i) {
+      chain = chain.then(function () {
+        return IW.loadPublicFile(f, keep, stats, function (rows) {
+          $("msg").textContent = "公表データを読み込み中…(" + f.name + "・" + (i + 1) + "/" + recordFiles.length + "・" + rows + "行)";
+        }).then(function (r) { parts.push(r); }).catch(function (e) { throw new Error(f.name + ": " + (e.message || e)); });
+      });
+    });
+    return chain.then(function () {
+      var recs = IW.mergeRecords.apply(null, parts), c = IW.countRecords(recs);
+      fileCache = { key: key, records: recs, note: "公表データを読みました(" + stats.rows + "行・ファイル " + recordFiles.length + "つ。うち取引先の登録番号 " + c.numbers + "件・記録 " + c.records + "件を使います)" };
+      return fileCache;
+    });
+  }
+  $("recordsText").addEventListener("input", function () { recordFiles = null; fileCache = null; });
   var prev = null;
   $("prevFile").addEventListener("change", function () {
     readFile(this, function (s) { try { prev = JSON.parse(s); $("msg").textContent = ""; } catch (e) { prev = null; $("msg").textContent = "前回の結果の JSON が読めません"; } });
@@ -169,22 +184,36 @@
     } else cb.hidden = true;
   }
 
+  var running = false;
   $("runBtn").addEventListener("click", function () {
+    if (running) return;
     $("msg").textContent = "";
+    var pinfo, partners;
     try {
-      var pinfo = IW.readPartnersCsv($("partnersText").value);
+      pinfo = IW.readPartnersCsv($("partnersText").value);
       if (partnersSheet && $("partnersText").value === partnersFromFile) { pinfo.sheet = partnersSheet.sheet; pinfo.sheets = partnersSheet.sheets; }
-      var partners = pinfo.partners;
+      partners = pinfo.partners;
       if (!partners.length) throw new Error("取引先の一覧が空です(1行目は見出し: 名前,登録番号,取引日)");
       if (!$("recordsText").value.trim()) throw new Error("国税庁の公表データを入れてください");
-      var records = (fileRecords && $("recordsText").value === fileNote) ? fileRecords : IW.loadPublicRecords($("recordsText").value);
+    } catch (e) { $("msg").textContent = e.message || String(e); return; }
+    function finish(records, note) {
       var period = $("period").value.trim();
       var res = IW.checkPartners(partners, records, $("onDate").value, IW.FREE_LIMIT, period || null);
       var changes = prev ? IW.diffResults(prev, res) : null;
       last = res; store(res); refreshStoreButtons();
       render(res, changes);
-      $("msg").textContent = IW.describeColumns(pinfo);  // 会計ソフトの書き出しなど、決まった見出しでない時だけ「どの列を使ったか」を出す
-    } catch (e) { $("msg").textContent = e.message || String(e); }
+      // 会計ソフトの書き出しなど、決まった見出しでない時だけ「どの列を使ったか」を出す
+      $("msg").textContent = [note, IW.describeColumns(pinfo)].filter(function (x) { return x; }).join(" ");
+    }
+    if (recordFiles && $("recordsText").value === fileNote) {
+      running = true; $("runBtn").disabled = true;
+      $("msg").textContent = "公表データを読み込み中…";
+      readRecordFiles(IW.partnerNumbers(partners)).then(function (c) { finish(c.records, c.note); })
+        .catch(function (e) { $("msg").textContent = e.message || String(e); })
+        .then(function () { running = false; $("runBtn").disabled = false; });
+      return;
+    }
+    try { finish(IW.loadPublicRecords($("recordsText").value), ""); } catch (e) { $("msg").textContent = e.message || String(e); }
   });
 
   function download(name, text, type) {
