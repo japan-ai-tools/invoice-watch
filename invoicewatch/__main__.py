@@ -25,7 +25,7 @@ from pathlib import Path
 from .report import format_text
 
 from .watch import (ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD, changes_to_csv, check_log_header, check_partners, count_records, decode_text, diff_results,
-                    freshness, load_partners_csv, load_public_records, log_rows_csv, merge_records)
+                    freshness, load_partners_csv, load_public_file, load_public_records, log_rows_csv, merge_records, partner_numbers)
 from .watch import describe_columns, read_partners_file
 
 
@@ -68,12 +68,16 @@ def main(argv=None):
         if describe_columns(pinfo):
             print("invoicewatch: " + describe_columns(pinfo), file=sys.stderr)
         files = expand_records(a.records)
-        records = merge_records(*(load_public_records(Path(f).read_bytes()) for f in files))
+        # 取引先の番号の記録だけを残す(0.3.20)。全件データ(数百万行)でもメモリをほとんど使わない。答えは全部を読んだときと同じ
+        keep = partner_numbers(partners)
+        stats = {}
+        records = merge_records(*(load_public_file(f, keep=keep, stats=stats) for f in files))
         n = count_records(records)
-        print(f"invoicewatch: 公表データを読みました(登録番号 {n['numbers']}件・記録 {n['records']}件・ファイル {len(files)}つ)", file=sys.stderr)
+        print(f"invoicewatch: 公表データを読みました({stats['rows']}行・ファイル {len(files)}つ。"
+              f"うち取引先の登録番号 {n['numbers']}件・記録 {n['records']}件を使います)", file=sys.stderr)
         res = check_partners(partners, records, on=a.date, period=a.period)
         max_age = a.max_age if a.max_age is not None else (7 if a.state else 0)
-        res["freshness"] = freshness(records, on=res["on"], max_age=max_age, names=[Path(f).name for f in files])
+        res["freshness"] = freshness(records, on=res["on"], max_age=max_age, names=[Path(f).name for f in files], as_of=stats["as_of"])
         if res["freshness"]["stale"]:
             f = res["freshness"]
             print(f"invoicewatch: 公表データが古いままです(一番新しい更新 {f['data_as_of']}・{f['age_days']}日前)。"
