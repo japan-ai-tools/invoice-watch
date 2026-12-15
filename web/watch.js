@@ -646,6 +646,173 @@
     try { return Promise.resolve(loadPublicRecords(decodeBytes(b))); } catch (e) { return Promise.reject(e); }
   }
 
+  // ---- 全件データ(数百万行)を画面でも読めるように(0.3.21・Python の partner_numbers・load_public_file と同じ答え) ----
+  // 取引先の一覧で照らす番号(登録番号を整えた番号と、法人番号の列から作る T+法人番号)
+  function partnerNumbers(partners) {
+    var keep = {};
+    (partners || []).forEach(function (p) {
+      var n = normalizeRegno(p.registration_number)[0];
+      if (n) keep[n] = true;
+      var c = corporateNumber(p.corporate_number)[0];
+      if (c) keep["T" + c] = true;
+    });
+    return keep;
+  }
+
+  // 見出しの無いダウンロード CSV を1行ずつ受け取り、keep の番号の行だけを記録にする。列の数が違う行があれば止める
+  function rowScanner(keep, out, stats, where) {
+    var pending = "", line = 0;
+    function one(text) {
+      line++;
+      var cols = parseCsvRaw(text)[0] || [];
+      if (!cols.length || !cols.some(function (c) { return String(c).trim() !== ""; })) return;
+      if (cols.length !== DOWNLOAD_COLUMNS.length)
+        throw new Error("ダウンロードの CSV " + (where || "") + "の " + line + "行目が " + cols.length + "列です(24列のはず)。国税庁のファイルの形が変わった可能性があります");
+      stats.rows++;
+      var n = String(cols[1]).trim();
+      if (!/^T\d{13}$/.test(n)) n = normalizeRegno(n)[0];
+      if (n && keep[n]) {
+        var o = {};
+        DOWNLOAD_COLUMNS.forEach(function (k, j) { o[k] = cols[j]; });
+        var r = record(o);
+        if (r) { (out[r.number] = out[r.number] || []).push(r); stats.kept++; }
+      }
+    }
+    function quotesOpen(s) { var q = 0; for (var i = 0; i < s.length; i++) if (s.charCodeAt(i) === 34) q++; return q % 2 === 1; }
+    var cur = null;  // 引用符の中に改行がある行(住所など)は、引用符が閉じるまで次の行とつなぐ
+    function piece(p) {
+      cur = cur === null ? p : cur + "\n" + p;
+      if (quotesOpen(cur)) return;
+      var t = cur.replace(/\r$/, ""); cur = null;
+      one(t);
+    }
+    return {
+      push: function (chunk) {
+        var parts = (pending + chunk).split("\n");
+        pending = parts.pop();
+        parts.forEach(piece);
+      },
+      end: function () {
+        if (pending !== "") piece(pending);
+        pending = "";
+        if (cur !== null) { var t = cur; cur = null; one(t.replace(/\r$/, "")); }
+      }
+    };
+  }
+
+  function asBlob(x) {
+    if (typeof Blob !== "undefined" && x instanceof Blob) return x;
+    return new Blob([x instanceof Uint8Array ? x : new Uint8Array(x)]);
+  }
+  function blobBytes(blob, from, to) { return blob.slice(from, to).arrayBuffer().then(function (ab) { return new Uint8Array(ab); }); }
+
+  // ZIP の目次だけを読む(ファイル全体をメモリに載せない)
+  function blobZipEntries(blob) {
+    var tail = Math.max(0, blob.size - 22 - 65535);
+    return blobBytes(blob, tail, blob.size).then(function (b) {
+      var eocd = -1;
+      for (var i = b.length - 22; i >= 0; i--) { if (u32(b, i) === 0x06054b50) { eocd = i; break; } }
+      if (eocd < 0) throw new Error("ZIP として読めません(終わりの印がありません)");
+      var n = u16(b, eocd + 10), size = u32(b, eocd + 12), off = u32(b, eocd + 16);
+      if (off === 0xffffffff || size === 0xffffffff) throw new Error("この ZIP の形(ZIP64)には対応していません。展開して CSV を入れてください");
+      return blobBytes(blob, off, off + size).then(function (c) {
+        var entries = [], p = 0, dec = new TextDecoder("utf-8");
+        for (var k = 0; k < n; k++) {
+          if (u32(c, p) !== 0x02014b50) throw new Error("ZIP として読めません(目次が壊れています)");
+          var nlen = u16(c, p + 28), xlen = u16(c, p + 30), clen = u16(c, p + 32);
+          entries.push({ name: dec.decode(c.subarray(p + 46, p + 46 + nlen)), method: u16(c, p + 10), csize: u32(c, p + 20), loc: u32(c, p + 42) });
+          p += 46 + nlen + xlen + clen;
+        }
+        return entries;
+      });
+    });
+  }
+  // ZIP の中の1つのファイルを、文字の流れ(ReadableStream)で開く
+  function blobEntryText(blob, e) {
+    return blobBytes(blob, e.loc, e.loc + 30).then(function (h) {
+      if (u32(h, 0) !== 0x04034b50) throw new Error("ZIP として読めません(" + e.name + ")");
+      var start = e.loc + 30 + u16(h, 26) + u16(h, 28);
+      var s = blob.slice(start, start + e.csize).stream();
+      if (e.method === 8) {
+        if (typeof DecompressionStream === "undefined") throw new Error("このブラウザは ZIP を開けません(DecompressionStream がありません)。ZIP を展開して CSV を入れてください");
+        s = s.pipeThrough(new DecompressionStream("deflate-raw"));
+      } else if (e.method !== 0) throw new Error("ZIP の圧縮の方式(" + e.method + ")に対応していません");
+      return s.pipeThrough(new TextDecoderStream("utf-8"));
+    });
+  }
+  function scanStream(stream, scanner, onChunk) {
+    var rd = stream.getReader();
+    function step() {
+      return rd.read().then(function (x) {
+        if (x.done) { scanner.end(); return; }
+        scanner.push(x.value);
+        if (onChunk) onChunk(x.value.length);
+        return step();
+      });
+    }
+    return step();
+  }
+  function keepOnly(recs, keep, stats) {
+    var out = {};
+    Object.keys(recs).forEach(function (n) {
+      stats.rows += recs[n].length;
+      if (keep[n]) { out[n] = recs[n]; stats.kept += recs[n].length; }
+    });
+    return out;
+  }
+  var NONE_READ = "公表データから登録番号を1件も読めませんでした。ファイルの中身と形を確かめてください";
+
+  // 公表データのファイル(ZIP・CSV・JSON。File・Blob・バイト)を読む。keep を渡すと、その番号の記録だけを残す。
+  // ダウンロードの ZIP・CSV は少しずつ展開して1行ずつ読むので、全件データでも端末のメモリをほとんど使わない。
+  // stats に {rows: 読んだ行, kept: 残した記録} を足していく。取引先の番号が1件も無くても、データが読めていれば空(止めない)
+  function loadPublicFile(file, keep, stats, onProgress) {
+    stats = stats || {};
+    if (stats.rows == null) stats.rows = 0;
+    if (stats.kept == null) stats.kept = 0;
+    var blob = asBlob(file);
+    if (!keep) return blob.arrayBuffer().then(loadPublicRecordsBytes).then(function (r) {
+      Object.keys(r).forEach(function (n) { stats.rows += r[n].length; stats.kept += r[n].length; });
+      return r;
+    });
+    var out = {}, before = stats.rows, done = 0;
+    function prog(n) { done += n; if (onProgress) onProgress(stats.rows, done); }
+    function full() { return blob.arrayBuffer().then(loadPublicRecordsBytes).then(function (r) { return keepOnly(r, keep, stats); }); }
+    return blobBytes(blob, 0, Math.min(blob.size, 4096)).then(function (head) {
+      if (head[0] === 0x50 && head[1] === 0x4b) {
+        return blobZipEntries(blob).then(function (entries) {
+          var csvs = entries.filter(function (e) { return /\.csv$/i.test(e.name); })
+            .sort(function (a, c) { return a.name < c.name ? -1 : a.name > c.name ? 1 : 0; });
+          if (!csvs.length) throw new Error("ZIP の中に CSV がありません(CSV 形式のファイルを選んでください)");
+          // 最初の CSV の頭を見て、ダウンロードの形でなければ(見出しつき CSV など)前の読み方で読んでから絞る
+          return blobEntryText(blob, csvs[0]).then(function (s) {
+            var rd = s.getReader();
+            return rd.read().then(function (x) {
+              rd.cancel().catch(function () {});
+              var t = x.done ? "" : String(x.value).replace(/^﻿/, "");
+              if (!DL_ROW.test(t)) return full();
+              var chain = Promise.resolve();
+              csvs.forEach(function (e) {
+                chain = chain.then(function () {
+                  return blobEntryText(blob, e).then(function (st) { return scanStream(st, rowScanner(keep, out, stats, "(" + e.name + ")"), prog); });
+                });
+              });
+              return chain.then(function () {
+                if (stats.rows === before) throw new Error(NONE_READ);
+                return out;
+              });
+            });
+          });
+        });
+      }
+      var t = new TextDecoder("utf-8").decode(head).replace(/^﻿/, "");
+      if (utf16Kind(head) || !DL_ROW.test(t.trim())) return full();
+      return scanStream(blob.stream().pipeThrough(new TextDecoderStream("utf-8")), rowScanner(keep, out, stats, ""), prog).then(function () {
+        if (stats.rows === before) throw new Error(NONE_READ);
+        return out;
+      });
+    });
+  }
+
   function pick(records) {
     var best = null;
     records.forEach(function (r) {
@@ -1209,7 +1376,7 @@
     STATUS_JA: STATUS_JA, normalizeRegno: normalizeRegno, isExcelDamaged: isExcelDamaged, loadPublicRecords: loadPublicRecords,
     loadPartnersCsv: loadPartnersCsv, readPartnersCsv: readPartnersCsv, describeColumns: describeColumns, checkPartners: checkPartners, parsePeriod: parsePeriod, periodGaps: periodGaps, periodLines: periodLines, diffResults: diffResults,
     resultsToCsv: resultsToCsv, parseCsv: parseCsv, mergeRecords: mergeRecords, countRecords: countRecords,
-    readDownloadZip: readDownloadZip, readXlsxRows: readXlsxRows, partnersFileText: partnersFileText, readPartnersFile: readPartnersFile, loadPublicRecordsBytes: loadPublicRecordsBytes, DOWNLOAD_COLUMNS: DOWNLOAD_COLUMNS };
+    readDownloadZip: readDownloadZip, readXlsxRows: readXlsxRows, partnersFileText: partnersFileText, readPartnersFile: readPartnersFile, loadPublicRecordsBytes: loadPublicRecordsBytes, partnerNumbers: partnerNumbers, loadPublicFile: loadPublicFile, DOWNLOAD_COLUMNS: DOWNLOAD_COLUMNS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.InvoiceWatch = api;
 })(typeof window !== "undefined" ? window : this);
