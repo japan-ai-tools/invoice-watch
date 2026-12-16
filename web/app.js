@@ -8,7 +8,7 @@
   var STORE_PREFIX = "invoice-watch:result:";
   var LEGACY_KEY = "invoice-watch:last";
   var $ = function (id) { return document.getElementById(id); };
-  var last = null;
+  var last = null, lastChanges = null;
 
   $("freeLimit").textContent = IW.FREE_LIMIT;
   $("attribution").textContent = IW.ATTRIBUTION_DOWNLOAD + "。Web-API の結果を使うとき: " + IW.ATTRIBUTION_API + "。";
@@ -164,6 +164,14 @@
       $("periodNote").textContent = pl.length > 1 ? pl[pl.length - 1].trim() : "";
       if (res.period.gaps) sm.insertBefore(el("span", "期間中に登録の無い日 " + res.period.gaps + " 件", "pill alert"), sm.children[1] || null);
     } else pb.hidden = true;
+    // 登録の無い相手との取引の金額(0.3.23)。文は Python の報告と同じ(IW.amountLines)
+    var ab = $("amountBox"), al = IW.amountLines(res).filter(function (x) { return x; }), ar = $("amountRows"); ar.textContent = "";
+    if (al.length) {
+      ab.hidden = false;
+      $("amountHead").textContent = al[0].replace(/^■ /, "");
+      al.slice(1).forEach(function (line) { if (/^  - /.test(line)) ar.appendChild(el("li", line.replace(/^  - /, ""))); });
+      $("amountNote").textContent = al.filter(function (x) { return /^  [^-]/.test(x); }).map(function (x) { return x.trim(); }).join("");
+    } else ab.hidden = true;
     var cb = $("changesBox"), ul = $("changes"); ul.textContent = "";
     if (changes) {
       cb.hidden = false;
@@ -200,7 +208,9 @@
       var period = $("period").value.trim();
       var res = IW.checkPartners(partners, records, $("onDate").value, IW.FREE_LIMIT, period || null);
       var changes = prev ? IW.diffResults(prev, res) : null;
-      last = res; store(res); refreshStoreButtons();
+      last = res; lastChanges = changes; store(res); refreshStoreButtons();
+      // 前回と比べた日だけ「変わった取引先だけ CSV」を出す(0.3.22。Python の --changes-csv と同じ中身)
+      $("changesCsvBtn").hidden = !changes;
       render(res, changes);
       // 会計ソフトの書き出しなど、決まった見出しでない時だけ「どの列を使ったか」を出す
       $("msg").textContent = [note, IW.describeColumns(pinfo)].filter(function (x) { return x; }).join(" ");
@@ -224,5 +234,8 @@
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
   }
   $("csvBtn").addEventListener("click", function () { if (last) download("取引先の確認_" + last.on + ".csv", "﻿" + IW.resultsToCsv(last), "text/csv"); });
+  $("changesCsvBtn").addEventListener("click", function () {
+    if (last && lastChanges) download("変わった取引先_" + last.on + ".csv", "\ufeff" + IW.changesToCsv(last, lastChanges), "text/csv");
+  });
   $("jsonBtn").addEventListener("click", function () { if (last) download("取引先の確認_" + last.on + ".json", JSON.stringify(last, null, 1), "application/json"); });
 })();
