@@ -866,19 +866,19 @@
   // 取引先の一覧の見出し(0.3.4・Python の read_partners_csv と同じ決まり)。決まった名前の列が無ければ、
   // 会計ソフトや Excel の書き出しによくある言葉(得意先名・インボイス登録番号 など)を含む列を使う
   var P_EXACT = { name: ["名前", "取引先名", "取引先", "name"], number: ["登録番号", "registration_number", "number", "T番号"], date: ["取引日", "date"],
-    corp: ["法人番号", "corporate_number"] };
+    corp: ["法人番号", "corporate_number"], amount: ["金額", "amount"] };
   var P_WORDS = { name: ["正式名称", "取引先名", "得意先名", "仕入先名", "支払先名", "会社名", "事業者名", "名称", "氏名", "屋号",
     "取引先", "得意先", "仕入先", "支払先", "名前"], number: ["登録番号", "インボイス", "適格", "T番号"], date: ["取引日", "取引年月日"],
-    corp: ["法人番号"] };
+    corp: ["法人番号"], amount: ["金額", "支払額", "仕入額", "請求額", "取引額"] };
   var P_SKIP = { name: ["カナ", "かな", "フリガナ", "ふりがな", "ヨミ", "よみ", "読み", "担当", "部署", "略称", "コード", "番号", "住所",
     "メール", "電話", "日"], number: ["日", "有無", "状態", "区分", "確認", "名", "法人番号"], date: [],
-    corp: ["有無", "確認", "日", "区分"] };
+    corp: ["有無", "確認", "日", "区分"], amount: ["税額", "消費税", "率", "区分", "番号", "日", "単価"] };
   var HEADER_SCAN = 10;
 
   function partnerColumns(row) {
     var heads = row.map(function (h) { return String(h || "").normalize("NFKC").trim().replace(/^\ufeff/, ""); });
     var cols = {}, used = {};
-    ["number", "name", "date", "corp"].forEach(function (role) {
+    ["number", "name", "date", "corp", "amount"].forEach(function (role) {
       var idx = -1;
       P_EXACT[role].some(function (k) { var j = heads.indexOf(k); if (j >= 0 && !used[j]) { idx = j; return true; } return false; });
       if (idx < 0) {
@@ -937,6 +937,7 @@
       if (!(nm || no)) return;
       var p = { name: nm, registration_number: no, date: dy };
       if (v.corp) p.corporate_number = v.corp;
+      if (cols.amount !== undefined) p.amount = v.amount || "";
       var extra = r.slice(pc.heads.length).some(function (x) { return String(x).trim() !== ""; });
       if (extra) p.notes = [(n + 1) + "行目は見出しより列が多いので、余った列は使っていません" + (delim === "\t" ? "" : "(名前にカンマがあるなら \"\" で囲んでください)")];
       out.push(p);
@@ -948,7 +949,7 @@
     return info;
   }
 
-  var ROLE_JA = { name: "名前", number: "登録番号", date: "取引日", corp: "法人番号" };
+  var ROLE_JA = { name: "名前", number: "登録番号", date: "取引日", corp: "法人番号", amount: "金額" };
   function describeColumns(info) {
     var cols = info.columns || {};
     var std = Object.keys(cols).every(function (r) { return cols[r] === ROLE_JA[r]; }) && (info.header_line === 1 || info.header_line === null) &&
@@ -959,7 +960,7 @@
     var src = info.sheet !== undefined ? "取引先の Excel のシート「" + info.sheet + "」" : (tab ? "取引先のタブ区切りの一覧" : "取引先の CSV");
     if (many) src += "(シート " + info.sheets + "つのうち最初のシート)";
     if (std) return src + " を読みました";
-    var used = ["name", "number", "date", "corp"].filter(function (r) { return cols[r] !== undefined; })
+    var used = ["name", "number", "date", "corp", "amount"].filter(function (r) { return cols[r] !== undefined; })
       .map(function (r) { return ROLE_JA[r] + "=" + cols[r]; }).join("・");
     var s = src + " は " + info.header_line + "行目を見出しとして、" + used + " の列を使いました";
     if (cols.number === undefined && cols.corp !== undefined) s += "(登録番号の列が無いので、法人の取引先は法人番号から作った T+法人番号 で確かめます)";
@@ -1148,6 +1149,55 @@
     return out;
   }
 
+  // 取引の金額(0.3.23・Python の parse_amount・amount_summary・amount_lines と同じ)。登録の無い日の取引の金額を
+  // 経過措置の割合ごとに合計する。金額は一覧の値をそのまま足す(税込・税抜は一覧のとおり。税額は計算しない)
+  function parseAmount(value) {
+    var t = String(value == null ? "" : value).normalize("NFKC").trim();
+    if (!t) return [null, false];
+    var neg = t.charAt(0) === "△" || t.charAt(0) === "▲";
+    if (neg) t = t.slice(1);
+    t = t.replace(/[,\s円¥\\]/g, "");
+    if (!/^-?\d+(?:\.0+)?$/.test(t)) return [null, true];
+    var n = parseInt(t.split(".")[0], 10);
+    return [neg ? -n : n, false];
+  }
+  function amountSummary(results) {
+    var buckets = {}, noDate = { count: 0, total: 0 }, bad = 0;
+    results.forEach(function (r) {
+      if (!("amount" in r)) return;
+      if (r.amount_unreadable) { bad++; return; }
+      if (r.amount === null) return;
+      if (r.deduction_rate !== null && r.deduction_rate !== undefined) {
+        var dr = transitionalRate(toDate(r.date));
+        var k = (dr.from || "9999") + "\u0000" + ("000" + dr.rate).slice(-3);
+        var b = buckets[k] || (buckets[k] = { rate: dr.rate, from: dr.from, to: dr.to, count: 0, total: 0 });
+        b.count++; b.total += r.amount;
+      } else if ((r.status === "no_number" || NO_INVOICE[r.status]) && !toDate(r.date)) {
+        noDate.count++; noDate.total += r.amount;
+      }
+    });
+    return { rates: Object.keys(buckets).sort().map(function (k) { return buckets[k]; }), no_date: noDate, unreadable: bad };
+  }
+  function yen(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",") + "円"; }
+  function amountLines(res) {
+    var am = res && res.amounts;
+    if (!am) return [];
+    var rates = am.rates || [], nd = am.no_date || {}, bad = am.unreadable || 0;
+    var n = rates.reduce(function (a, b) { return a + b.count; }, 0) + (nd.count || 0);
+    var out = ["", "■ 登録の無い相手との取引の金額(一覧の金額の列): " + n + "件" + (n ? "" : "(登録の無い日の取引はありません)")];
+    rates.forEach(function (b) {
+      var label = b.rate ? "経過措置 " + b.rate + "%(" + b.from + "〜" + b.to + ")" : "経過措置の後(控除できない)";
+      out.push("  - " + label + ": " + b.count + "件 " + yen(b.total));
+    });
+    if (nd.count) out.push("  - 取引日が無く割合を決められない: " + nd.count + "件 " + yen(nd.total) + "(取引日の列を入れると割合ごとに分けます)");
+    if (bad) out.push("  - 金額が読めない行: " + bad + "件(合計に入れていません。金額の欄を数字にしてください)");
+    if (n) {
+      out.push("  金額は一覧の値をそのまま足しました(税込・税抜は一覧のとおり)。割合は取引日を課税仕入れの日として出しています。");
+      out.push("  控除できる税額は、税率ごとに会計ソフトか税理士に確かめてください(国税庁 インボイスQ&A 問113-3)");
+    }
+    return out;
+  }
+
   function checkPartners(partners, records, on, limit, period) {
     on = toDate(on) || today();
     if (typeof period === "string") period = parsePeriod(period);
@@ -1238,6 +1288,11 @@
         item.notes.push("登録番号 " + item.number + " が法人番号 " + corp + " と違います(法人の登録番号は T+法人番号 の T" + corp + ")。" +
           "どちらかの写し間違いの恐れがあります");
       }
+      if ("amount" in p) {
+        var pa = parseAmount(p.amount);
+        item.amount = pa[0];
+        if (pa[1]) { item.amount_unreadable = true; item.notes.push("金額「" + p.amount + "」が読めないので、金額の合計に入れていません"); }
+      }
       item.status_ja = STATUS_JA[item.status];
       results.push(item);
     });
@@ -1253,6 +1308,7 @@
     });
     var out = { on: on, results: results, skipped: skipped, summary: summary,
       alerts: results.filter(function (r) { return r.alert; }).length };
+    if (partners.some(function (p) { return "amount" in p; })) out.amounts = amountSummary(results);
     if (period) out.period = { from: period[0], until: period[1], gaps: results.filter(function (r) { return r.gaps; }).length };
     return out;
   }
@@ -1372,10 +1428,53 @@
     return lines.join("\r\n") + "\r\n";
   }
 
+  // 前回から変わった取引先だけを CSV に(0.3.22)。Python の changes_to_csv と1文字まで同じ(BOM は呼び出し側でつける)。
+  // 画面の利用者も「変わった所だけ」をメールに添える・共有フォルダに置く・会計の担当に渡すことができる
+  var CHANGES_CSV_HEAD = ["名前", "登録番号", "区分", "変わったこと", "前回", "今回", "取消・失効の日", "確かめること"];
+  var KIND_CHANGE_JA = { date: "公表の日付", status: "状態", name: "公表の名称", "new": "一覧に追加", removed: "一覧から外れた",
+    ending: "これから登録が終わる", trade_name: "公表の屋号", popular_name: "公表の通称・旧姓" };
+  function changesToCsv(res, changes, attribution) {
+    // Python の csv.writer(QUOTE_MINIMAL)と _csv_cell と同じ: 式に見える頭に ' を付け、, " 改行 を含むセルだけ引用符で囲む
+    function cell(v) {
+      v = v == null ? "" : String(v);
+      if (/^[=+\-@\t\r\n]/.test(v)) v = "'" + v;
+      return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+    }
+    function key(v) { return v == null ? "\u0001" : "s" + v; }
+    var kinds = {};
+    ((res && res.results) || []).forEach(function (r) { kinds[key(r.number || r.input) + "\u0000" + key(r.name)] = r.kind || ""; });
+    var list = changes || (res && res.changes) || [];
+    var lines = [CHANGES_CSV_HEAD.join(",")];
+    list.forEach(function (c) {
+      var kind = kinds[key(c.number) + "\u0000" + key(c.name)] || "";
+      var todo = "";
+      if (c.kind === "status" && c.since) todo = c.since + " 以後の取引の請求書(登録番号・控除の扱い)を確かめる";
+      else if (c.kind === "ending" && c.now) todo = c.now + " 以後の取引の請求書(登録番号・控除の扱い)を確かめる";
+      else if (c.kind === "date") todo = c.from + " から " + c.until + " までの取引の請求書(登録番号・控除の扱い)を確かめる";
+      else if (c.kind === "name") todo = "番号の取り違えか名称の変更かを取引先に確かめる";
+      else if (c.kind === "trade_name" || c.kind === "popular_name") todo = "屋号・通称の変更か番号の取り違えかを確かめ、必要なら一覧の名前も直す";
+      var what = Object.prototype.hasOwnProperty.call(KIND_CHANGE_JA, c.kind) ? KIND_CHANGE_JA[c.kind] : c.kind;
+      if (c.kind === "date") what = "公表の" + c.field;
+      var end = c.since || (c.kind === "ending" ? (c.now == null ? "" : c.now) : "");
+      if (c.kind === "date" && (c.field === "取消年月日" || c.field === "失効年月日")) end = c.now == null ? "" : c.now;
+      lines.push([c.name, c.number, kind, what, c.before, c.now, end, todo].map(cell).join(","));
+    });
+    var f = (res && res.freshness) || {};
+    if (f.stale) {
+      // 変わった取引先が0件でも「変化なし」と読まれないよう、古いことを CSV の中にも書く(Python と同じ)
+      lines.push("");
+      lines.push(cell("注意: 公表データが古いままです(一番新しい更新 " + f.data_as_of + "・" + f.age_days + "日前)。差分の取得が止まっていないか確かめてください"));
+    }
+    // 公表サイトの利用規約: 出典と、加工したことを書く。CSV を人に渡しても残るよう最後の行に入れる
+    lines.push("");
+    lines.push(cell(attribution || ATTRIBUTION_DOWNLOAD));
+    return lines.join("\r\n") + "\r\n";
+  }
+
   var api = { decodeBytes: decodeBytes, toDate: toDate, ATTRIBUTION_API: ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD: ATTRIBUTION_DOWNLOAD, FREE_LIMIT: FREE_LIMIT,
     STATUS_JA: STATUS_JA, normalizeRegno: normalizeRegno, isExcelDamaged: isExcelDamaged, loadPublicRecords: loadPublicRecords,
-    loadPartnersCsv: loadPartnersCsv, readPartnersCsv: readPartnersCsv, describeColumns: describeColumns, checkPartners: checkPartners, parsePeriod: parsePeriod, periodGaps: periodGaps, periodLines: periodLines, diffResults: diffResults,
-    resultsToCsv: resultsToCsv, parseCsv: parseCsv, mergeRecords: mergeRecords, countRecords: countRecords,
+    loadPartnersCsv: loadPartnersCsv, readPartnersCsv: readPartnersCsv, describeColumns: describeColumns, checkPartners: checkPartners, parsePeriod: parsePeriod, periodGaps: periodGaps, periodLines: periodLines, parseAmount: parseAmount, amountLines: amountLines, diffResults: diffResults,
+    resultsToCsv: resultsToCsv, changesToCsv: changesToCsv, CHANGES_CSV_HEAD: CHANGES_CSV_HEAD, parseCsv: parseCsv, mergeRecords: mergeRecords, countRecords: countRecords,
     readDownloadZip: readDownloadZip, readXlsxRows: readXlsxRows, partnersFileText: partnersFileText, readPartnersFile: readPartnersFile, loadPublicRecordsBytes: loadPublicRecordsBytes, partnerNumbers: partnerNumbers, loadPublicFile: loadPublicFile, DOWNLOAD_COLUMNS: DOWNLOAD_COLUMNS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.InvoiceWatch = api;
