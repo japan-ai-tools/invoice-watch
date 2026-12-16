@@ -22,6 +22,31 @@ def _who(name, number, kind):
     return f"{name or '(名前なし)'}{label} {number or ''}".rstrip()
 
 
+def _yen(n):
+    return f"{n:,}円"
+
+
+def amount_lines(res):
+    """金額の列があったときの「登録の無い相手との取引の金額」の段(0.3.23)。画面の版の amountLines と同じ文。無ければ空"""
+    am = res.get("amounts")
+    if not am:
+        return []
+    rates, nd, bad = am.get("rates") or [], am.get("no_date") or {}, am.get("unreadable") or 0
+    n = sum(b["count"] for b in rates) + (nd.get("count") or 0)
+    out = ["", f"■ 登録の無い相手との取引の金額(一覧の金額の列): {n}件" + ("(登録の無い日の取引はありません)" if not n else "")]
+    for b in rates:
+        label = f"経過措置 {b['rate']}%({b['from']}〜{b['to']})" if b["rate"] else "経過措置の後(控除できない)"
+        out.append(f"  - {label}: {b['count']}件 {_yen(b['total'])}")
+    if nd.get("count"):
+        out.append(f"  - 取引日が無く割合を決められない: {nd['count']}件 {_yen(nd['total'])}(取引日の列を入れると割合ごとに分けます)")
+    if bad:
+        out.append(f"  - 金額が読めない行: {bad}件(合計に入れていません。金額の欄を数字にしてください)")
+    if n:
+        out.append("  金額は一覧の値をそのまま足しました(税込・税抜は一覧のとおり)。割合は取引日を課税仕入れの日として出しています。")
+        out.append("  控除できる税額は、税率ごとに会計ソフトか税理士に確かめてください(国税庁 インボイスQ&A 問113-3)")
+    return out
+
+
 def format_text(res):
     """check_partners の結果(changes・attribution があれば それも)を、日本語の短い報告にする"""
     rows = res.get("results", [])
@@ -75,6 +100,7 @@ def format_text(res):
             out.append(f"  - {_who(r.get('name'), r.get('number'), r.get('kind'))}: {spans}")
         if gapped:
             out.append("  この間に課税仕入れをした請求書は、登録のない相手からのものです(割合は下の要確認の欄)")
+    out.extend(amount_lines(res))
     out.append("")
     out.append(f"■ 要確認: {len(alerts)}件")
     for r in alerts:
