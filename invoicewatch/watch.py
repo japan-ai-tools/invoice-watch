@@ -633,18 +633,22 @@ def _choose(records, day, by_date):
 _P_EXACT = {"name": ("名前", "取引先名", "取引先", "name"),
             "number": ("登録番号", "registration_number", "number", "T番号"),
             "date": ("取引日", "date"),
-            "corp": ("法人番号", "corporate_number")}
+            "corp": ("法人番号", "corporate_number"),
+            "amount": ("金額", "amount")}
 _P_WORDS = {"name": ("正式名称", "取引先名", "得意先名", "仕入先名", "支払先名", "会社名", "事業者名", "名称", "氏名", "屋号",
                      "取引先", "得意先", "仕入先", "支払先", "名前"),
             "number": ("登録番号", "インボイス", "適格", "T番号"),
             "date": ("取引日", "取引年月日"),
-            "corp": ("法人番号",)}
+            "corp": ("法人番号",),
+            # 取引の金額(0.3.23・任意)。登録の無い日の取引を経過措置の割合ごとに合計する
+            "amount": ("金額", "支払額", "仕入額", "請求額", "取引額")}
 # 言葉を含んでいても、その役の列ではないもの(読み仮名・担当者・登録の有無や日付 など)
 _P_SKIP = {"name": ("カナ", "かな", "フリガナ", "ふりがな", "ヨミ", "よみ", "読み", "担当", "部署", "略称", "コード", "番号", "住所",
                     "メール", "電話", "日"),
            "number": ("日", "有無", "状態", "区分", "確認", "名", "法人番号"),
            "date": (),
-           "corp": ("有無", "確認", "日", "区分")}
+           "corp": ("有無", "確認", "日", "区分"),
+           "amount": ("税額", "消費税", "率", "区分", "番号", "日", "単価")}
 _HEADER_SCAN = 10
 
 # 経過措置(0.3.7): 登録のない相手(免税事業者など)からの仕入れの控除の割合。割合は課税仕入れの時期(商品は引渡しの日・
@@ -679,7 +683,7 @@ def _partner_columns(heads):
     """見出しの並びから、名前・登録番号・取引日の列の位置を決める。見つからない役は入れない。"""
     heads = [unicodedata.normalize("NFKC", (h or "")).strip().lstrip("\ufeff") for h in heads]
     cols, used = {}, set()
-    for role in ("number", "name", "date", "corp"):
+    for role in ("number", "name", "date", "corp", "amount"):
         idx = next((heads.index(k) for k in _P_EXACT[role] if k in heads and heads.index(k) not in used), None)
         if idx is None:
             for w in _P_WORDS[role]:
@@ -735,6 +739,8 @@ def read_partners_csv(text):
         p = {"name": nm, "registration_number": no, "date": dy}
         if v.get("corp"):
             p["corporate_number"] = v["corp"]
+        if "amount" in cols:
+            p["amount"] = v.get("amount", "")
         if any((x or "").strip() for x in r[len(heads):]):
             tip = "" if delim == "\t" else "(名前にカンマがあるなら \"\" で囲んでください)"
             p["notes"] = [f"{reader.line_num}行目は見出しより列が多いので、余った列は使っていません{tip}"]
@@ -945,7 +951,7 @@ def read_partners_file(data):
     return info
 
 
-_ROLE_JA = {"name": "名前", "number": "登録番号", "date": "取引日", "corp": "法人番号"}
+_ROLE_JA = {"name": "名前", "number": "登録番号", "date": "取引日", "corp": "法人番号", "amount": "金額"}
 
 
 def describe_columns(info):
@@ -963,7 +969,7 @@ def describe_columns(info):
         src += f"(シート {info['sheets']}つのうち最初のシート)"
     if std:
         return f"{src} を読みました"
-    used = "・".join(f"{_ROLE_JA[r]}={cols[r]}" for r in ("name", "number", "date", "corp") if r in cols)
+    used = "・".join(f"{_ROLE_JA[r]}={cols[r]}" for r in ("name", "number", "date", "corp", "amount") if r in cols)
     s = f"{src} は {info.get('header_line')}行目を見出しとして、{used} の列を使いました"
     if "number" not in cols and "corp" in cols:
         s += "(登録番号の列が無いので、法人の取引先は法人番号から作った T+法人番号 で確かめます)"
@@ -1162,6 +1168,50 @@ def gap_note(g):
             f"(控除は経過措置で {rates}。国税庁 インボイスQ&A 問113-3)")
 
 
+# 取引の金額(0.3.23)。一覧に金額の列があれば、登録の無い日の取引(取消・失効・登録日より前・登録番号なし)の金額を
+# 経過措置の割合(80%・70% など)ごとに合計する。確定申告の前に「登録のない相手からの仕入れが、どの割合でいくらあるか」を
+# 1回で見るため。金額は一覧の値をそのまま足す(税込・税抜は一覧のとおり。税額は計算しない)
+_AMOUNT_RE = re.compile(r"^-?\d+(?:\.0+)?$")
+
+
+def parse_amount(value):
+    """金額の欄を整数(円)にする。返り値 (整数 or None, 読めないなら True)。空なら (None, False)。
+    「110,000」「¥110,000」「110000円」「110000.0」(Excel)・全角・「△5,000」「▲5,000」「-5000」(マイナス)を読む"""
+    t = unicodedata.normalize("NFKC", str(value or "")).strip()
+    if not t:
+        return None, False
+    neg = t[0] in "△▲"
+    if neg:
+        t = t[1:]
+    t = re.sub(r"[,\s円¥\\]", "", t)
+    if not _AMOUNT_RE.match(t):
+        return None, True
+    n = int(t.split(".")[0])
+    return (-n if neg else n), False
+
+
+def amount_summary(results):
+    """金額の列があったときの、登録の無い日の取引の金額の合計(check_partners の "amounts")"""
+    buckets, no_date, bad = {}, {"count": 0, "total": 0}, 0
+    for r in results:
+        if "amount" not in r:
+            continue
+        if r.get("amount_unreadable"):
+            bad += 1
+            continue
+        if r["amount"] is None:
+            continue
+        if r.get("deduction_rate") is not None:
+            dr = transitional_rate(_to_date(r.get("date")))
+            b = buckets.setdefault((dr["from"] or "9999", dr["rate"]), {"rate": dr["rate"], "from": dr["from"], "to": dr["to"], "count": 0, "total": 0})
+            b["count"] += 1
+            b["total"] += r["amount"]
+        elif (r["status"] == "no_number" or r["status"] in NO_INVOICE) and not _to_date(r.get("date")):
+            no_date["count"] += 1
+            no_date["total"] += r["amount"]
+    return {"rates": [buckets[k] for k in sorted(buckets)], "no_date": no_date, "unreadable": bad}
+
+
 def check_partners(partners, records, on=None, limit=None, period=None):
     """取引先ごとの状態を返す。on: 判定する日(既定は今日)。limit: 確かめる件数の上限(無料の版で使う)。
     period: (始め, 終わり) の date か parse_period の文字(0.3.18)。渡すと、その期間のうち登録が無かった日の区間を gaps に出す"""
@@ -1265,6 +1315,12 @@ def check_partners(partners, records, on=None, limit=None, period=None):
             item["corp_mismatch"] = corp
             item["notes"].append(f"登録番号 {item['number']} が法人番号 {corp} と違います(法人の登録番号は T+法人番号 の T{corp})。"
                                  "どちらかの写し間違いの恐れがあります")
+        if "amount" in p:
+            amt, bad_amt = parse_amount(p.get("amount"))
+            item["amount"] = amt
+            if bad_amt:
+                item["amount_unreadable"] = True
+                item["notes"].append(f"金額「{p.get('amount')}」が読めないので、金額の合計に入れていません")
         item["status_ja"] = STATUS_JA[item["status"]]
         results.append(item)
     _mark_same_number(results)
@@ -1276,6 +1332,8 @@ def check_partners(partners, records, on=None, limit=None, period=None):
     out = {"on": on.isoformat(), "results": results, "skipped": skipped,
            "summary": {s: sum(1 for r in results if r["status"] == s) for s in STATUS_JA},
            "alerts": sum(1 for r in results if r["alert"])}
+    if any("amount" in p for p in partners):
+        out["amounts"] = amount_summary(results)
     if period:
         out["period"] = {"from": period[0].isoformat(), "until": period[1].isoformat(),
                          "gaps": sum(1 for r in results if r.get("gaps"))}
