@@ -56,7 +56,7 @@ footer a, .note a { color: var(--accent); }
 
 <section class="card">
   <h2>1. 取引先の一覧</h2>
-  <p class="note">CSV(見出し: 名前,登録番号,取引日)か、Excel のままの .xlsx(最初のシートを読みます。端末の中で読み、どこにも送りません)。取引日は任意で、入れるとその日の時点で判定します。会計ソフトの書き出し(得意先名・インボイス登録番号 などの見出し・上に表題の行)もそのまま入れられます。法人番号の列があれば、登録番号の欄が空の法人も T+法人番号 で確かめます。無料の版は先頭の <span id="freeLimit">10</span> 件まで確かめます。</p>
+  <p class="note">CSV(見出し: 名前,登録番号,取引日)か、Excel のままの .xlsx(最初のシートを読みます。端末の中で読み、どこにも送りません)。取引日は任意で、入れるとその日の時点で判定します。会計ソフトの書き出し(得意先名・インボイス登録番号 などの見出し・上に表題の行)もそのまま入れられます。法人番号の列があれば、登録番号の欄が空の法人も T+法人番号 で確かめます。金額の列(金額・税込金額・支払額 など)があれば、登録の無い日の取引の金額を経過措置の割合(80%・70% など)ごとに合計します。無料の版は先頭の <span id="freeLimit">10</span> 件まで確かめます。</p>
   <div class="row"><input type="file" id="partnersFile" accept=".csv,.xlsx,.txt,.tsv,text/csv,text/plain,text/tab-separated-values,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"> <button class="sub" id="sampleBtn" type="button">見本を入れる</button></div>
   <label for="partnersText">または貼り付け</label>
   <textarea id="partnersText" placeholder="名前,登録番号,取引日&#10;見本商事株式会社,T9234567890123,"></textarea>
@@ -88,6 +88,7 @@ footer a, .note a { color: var(--accent); }
   <h2>結果 <span class="note" id="resultOn"></span></h2>
   <div class="summary" id="summary"></div>
   <div id="periodBox" hidden><h2 id="periodHead"></h2><ul class="changes" id="periodGaps"></ul><p class="note" id="periodNote"></p></div>
+  <div id="amountBox" hidden><h2 id="amountHead"></h2><ul class="changes" id="amountRows"></ul><p class="note" id="amountNote"></p></div>
   <div id="changesBox" hidden><h2>前回から変わった取引先</h2><ul class="changes" id="changes"></ul></div>
   <div class="tablewrap"><table>
     <thead><tr><th>名前</th><th>登録番号</th><th>状態</th><th>公表の名称</th><th>メモ</th></tr></thead>
@@ -96,6 +97,7 @@ footer a, .note a { color: var(--accent); }
   <p class="note" id="skipped"></p>
   <div class="row" style="margin-top:10px">
     <button class="sub" id="csvBtn" type="button">CSV で書き出す</button>
+    <button class="sub" id="changesCsvBtn" type="button" hidden>変わった取引先だけ CSV</button>
     <button class="sub" id="jsonBtn" type="button">結果を保存(次回の比較用 JSON)</button>
   </div>
 </section>
