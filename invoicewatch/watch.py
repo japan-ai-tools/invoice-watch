@@ -1539,6 +1539,74 @@ def changes_to_csv(res, attribution=None):
     return buf.getvalue()
 
 
+# これから登録が終わる日をカレンダーに(0.3.24)。届出で翌課税期間の初日(多くは 1月1日)に失効する取引先は、公表データに
+# 日付が載ってから当日まで数週間〜数か月ある。その日を経理の人のカレンダー(Google・Outlook・iPhone)に入れ、7日前に知らせる。
+# 同じ取引先・同じ日は同じ UID なので、毎日読み込み直しても予定は増えない。通信はしない(ファイルを書くだけ)
+ICS_ALARM_DAYS = 7
+
+
+def _ics_escape(v):
+    return (str(v or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,")
+            .replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n"))
+
+
+def _ics_fold(line):
+    """RFC 5545 の折り返し: 1行 75 オクテット(UTF-8)まで。文字の途中では切らない。続きの行は空白1つで始める"""
+    out, cur, size = [], "", 0
+    for ch in line:
+        n = len(ch.encode("utf-8"))
+        if size + n > 75:
+            out.append(cur)
+            cur, size = " ", 1
+        cur += ch
+        size += n
+    out.append(cur)
+    return "\r\n".join(out)
+
+
+def ending_to_ics(res, attribution=None):
+    """これから登録が終わる取引先(ends_on)を、終わる日の終日の予定にした iCalendar(.ics)の文字にする。
+    同じ取引先(登録番号)・同じ日は1つの予定(取引日ごとの行が何行あっても)。予定が無い日は空のカレンダー。
+    日付・UID・DTSTAMP は判定の日と公表データだけから作るので、同じ入力なら同じ文字になる(画面の版とも同じ)"""
+    seen, ev = set(), []
+    for r in res.get("results", []):
+        day = r.get("ends_on")
+        if not day or r.get("status") != "registered":
+            continue
+        key = (r.get("number"), day)
+        if key in seen:
+            continue
+        seen.add(key)
+        ev.append(r)
+    ev.sort(key=lambda r: (r["ends_on"], r.get("number") or "", r.get("name") or ""))
+    stamp = str(res.get("on") or "").replace("-", "") + "T000000Z"
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//japan-ai-tools//invoice-watch//JA", "CALSCALE:GREGORIAN",
+             "METHOD:PUBLISH", "X-WR-CALNAME:" + _ics_escape("取引先のインボイス登録が終わる日")]
+    for r in ev:
+        d = _to_date(r["ends_on"])
+        what = STATUS_JA.get(r.get("ends_as"), "登録が終わる")
+        label = "(個人事業者)" if r.get("kind") == "個人" else ""
+        name = r.get("name") or "(名前なし)"
+        desc = "\n".join([
+            f"{name}{label} {r.get('number')}",
+            ending_note(r["ends_on"], r.get("ends_as")),
+            f"判定の日 {res.get('on')}・判定に使った公表の記録の更新年月日 {r.get('update_date') or '(なし)'}",
+            "取引先インボイス見張り(invoice-watch)が作った予定です。国税庁の公式の物ではなく、税務の助言でもありません",
+            attribution or ATTRIBUTION_DOWNLOAD,
+        ])
+        uid = f"invoice-watch-{r.get('number')}-{d.strftime('%Y%m%d')}.invoice-watch.japan-ai-tools.github.io"
+        lines += ["BEGIN:VEVENT", "UID:" + uid, "DTSTAMP:" + stamp,
+                  "DTSTART;VALUE=DATE:" + d.strftime("%Y%m%d"),
+                  "DTEND;VALUE=DATE:" + (d + timedelta(days=1)).strftime("%Y%m%d"),
+                  "SUMMARY:" + _ics_escape(f"インボイスの登録が終わる日({what}): {name}{label} {r.get('number')}"),
+                  "DESCRIPTION:" + _ics_escape(desc), "TRANSP:TRANSPARENT",
+                  "BEGIN:VALARM", "ACTION:DISPLAY", f"TRIGGER:-P{ICS_ALARM_DAYS}D",
+                  "DESCRIPTION:" + _ics_escape(f"{ICS_ALARM_DAYS}日後にインボイスの登録が終わります({what}): {name}{label}"),
+                  "END:VALARM", "END:VEVENT"]
+    lines.append("END:VCALENDAR")
+    return "".join(_ics_fold(x) + "\r\n" for x in lines)
+
+
 # 確認の記録(0.3.6): 毎回の見張りで、どの取引先を・いつ・どの時点の公表データで確かめ・どう判定したかを書き足していく。
 # 後から「この取引先は○日に確かめて登録中だった」を説明する手がかりにする(法令で決まった帳簿の形ではない)
 LOG_CSV_HEAD = ["記録した日時", "判定の日", "公表データの一番新しい更新", "名前", "登録番号", "区分", "取引日", "判定", "要確認",
