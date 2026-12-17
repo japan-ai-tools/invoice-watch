@@ -1471,10 +1471,69 @@
     return lines.join("\r\n") + "\r\n";
   }
 
+  // これから登録が終わる日をカレンダーに(Python の ending_to_ics と1文字まで同じ。0.3.24)
+  var ICS_ALARM_DAYS = 7;
+  function icsEscape(v) {
+    return String(v == null ? "" : v).replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,")
+      .replace(/\r\n/g, "\\n").replace(/\n/g, "\\n").replace(/\r/g, "\\n");
+  }
+  function icsFold(line) {
+    var out = [], cur = "", size = 0;
+    Array.from(line).forEach(function (ch) {
+      var c = ch.codePointAt(0), n = c < 0x80 ? 1 : (c < 0x800 ? 2 : (c < 0x10000 ? 3 : 4));
+      if (size + n > 75) { out.push(cur); cur = " "; size = 1; }
+      cur += ch; size += n;
+    });
+    out.push(cur);
+    return out.join("\r\n");
+  }
+  function ymd(iso) { return String(iso).replace(/-/g, ""); }
+  function nextDay(iso) {
+    var d = new Date(iso + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + 1);
+    return d.toISOString().slice(0, 10);
+  }
+  function endingToIcs(res, attribution) {
+    var seen = {}, ev = [];
+    ((res && res.results) || []).forEach(function (r) {
+      if (!r.ends_on || r.status !== "registered") return;
+      var k = String(r.number) + "\u0000" + r.ends_on;
+      if (seen[k]) return;
+      seen[k] = true; ev.push(r);
+    });
+    function cmp(a, b) { return a < b ? -1 : (a > b ? 1 : 0); }
+    ev.sort(function (a, b) { return cmp(a.ends_on, b.ends_on) || cmp(a.number || "", b.number || "") || cmp(a.name || "", b.name || ""); });
+    var stamp = ymd(res.on || "") + "T000000Z";
+    var lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//japan-ai-tools//invoice-watch//JA", "CALSCALE:GREGORIAN",
+      "METHOD:PUBLISH", "X-WR-CALNAME:" + icsEscape("取引先のインボイス登録が終わる日")];
+    ev.forEach(function (r) {
+      var what = STATUS_JA[r.ends_as] || "登録が終わる";
+      var label = r.kind === "個人" ? "(個人事業者)" : "";
+      var name = r.name || "(名前なし)";
+      var desc = [name + label + " " + r.number, endingNote(r.ends_on, r.ends_as),
+        "判定の日 " + res.on + "・判定に使った公表の記録の更新年月日 " + (r.update_date || "(なし)"),
+        "取引先インボイス見張り(invoice-watch)が作った予定です。国税庁の公式の物ではなく、税務の助言でもありません",
+        attribution || ATTRIBUTION_DOWNLOAD].join("\n");
+      lines.push("BEGIN:VEVENT", "UID:invoice-watch-" + r.number + "-" + ymd(r.ends_on) + ".invoice-watch.japan-ai-tools.github.io", "DTSTAMP:" + stamp,
+        "DTSTART;VALUE=DATE:" + ymd(r.ends_on), "DTEND;VALUE=DATE:" + ymd(nextDay(r.ends_on)),
+        "SUMMARY:" + icsEscape("インボイスの登録が終わる日(" + what + "): " + name + label + " " + r.number),
+        "DESCRIPTION:" + icsEscape(desc), "TRANSP:TRANSPARENT",
+        "BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:-P" + ICS_ALARM_DAYS + "D",
+        "DESCRIPTION:" + icsEscape(ICS_ALARM_DAYS + "日後にインボイスの登録が終わります(" + what + "): " + name + label),
+        "END:VALARM", "END:VEVENT");
+    });
+    lines.push("END:VCALENDAR");
+    return lines.map(function (x) { return icsFold(x) + "\r\n"; }).join("");
+  }
+  function endingCount(res) {
+    var seen = {};
+    ((res && res.results) || []).forEach(function (r) { if (r.ends_on && r.status === "registered") seen[String(r.number) + "\u0000" + r.ends_on] = true; });
+    return Object.keys(seen).length;
+  }
+
   var api = { decodeBytes: decodeBytes, toDate: toDate, ATTRIBUTION_API: ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD: ATTRIBUTION_DOWNLOAD, FREE_LIMIT: FREE_LIMIT,
     STATUS_JA: STATUS_JA, normalizeRegno: normalizeRegno, isExcelDamaged: isExcelDamaged, loadPublicRecords: loadPublicRecords,
     loadPartnersCsv: loadPartnersCsv, readPartnersCsv: readPartnersCsv, describeColumns: describeColumns, checkPartners: checkPartners, parsePeriod: parsePeriod, periodGaps: periodGaps, periodLines: periodLines, parseAmount: parseAmount, amountLines: amountLines, diffResults: diffResults,
-    resultsToCsv: resultsToCsv, changesToCsv: changesToCsv, CHANGES_CSV_HEAD: CHANGES_CSV_HEAD, parseCsv: parseCsv, mergeRecords: mergeRecords, countRecords: countRecords,
+    resultsToCsv: resultsToCsv, changesToCsv: changesToCsv, endingToIcs: endingToIcs, endingCount: endingCount, CHANGES_CSV_HEAD: CHANGES_CSV_HEAD, parseCsv: parseCsv, mergeRecords: mergeRecords, countRecords: countRecords,
     readDownloadZip: readDownloadZip, readXlsxRows: readXlsxRows, partnersFileText: partnersFileText, readPartnersFile: readPartnersFile, loadPublicRecordsBytes: loadPublicRecordsBytes, partnerNumbers: partnerNumbers, loadPublicFile: loadPublicFile, DOWNLOAD_COLUMNS: DOWNLOAD_COLUMNS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.InvoiceWatch = api;
