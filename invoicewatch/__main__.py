@@ -1,5 +1,5 @@
 """python -m invoicewatch 取引先.csv(または 取引先.xlsx) 公表データ [公表データ ...] [--source download|api] [--prev 前回.json | --state 見張り.json]
-                        [--date 2026-11-11] [--out 今回.json] [--text] [--changes-csv 変わった取引先.csv]
+                        [--date 2026-11-11] [--out 今回.json] [--text] [--changes-csv 変わった取引先.csv] [--ics 登録が終わる日.ics]
                         [--max-age 7] [--log 確認の記録.csv] [--period 2026]
 python -m invoicewatch --demo   # 見本のデータで「前回から変わった取引先だけ」が出る所を見る(何も用意しなくてよい)
 
@@ -26,7 +26,7 @@ from .report import format_text
 
 from .watch import (ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD, changes_to_csv, check_log_header, check_partners, count_records, decode_text, diff_results,
                     freshness, load_partners_csv, load_public_file, load_public_records, log_rows_csv, merge_records, partner_numbers)
-from .watch import describe_columns, read_partners_file
+from .watch import ICS_ALARM_DAYS, describe_columns, ending_to_ics, read_partners_file
 
 
 def main(argv=None):
@@ -41,6 +41,8 @@ def main(argv=None):
     ap.add_argument("--out")
     ap.add_argument("--text", action="store_true", help="JSON ではなく、人が読む日本語の報告を出す")
     ap.add_argument("--changes-csv", help="前回から変わった取引先だけを CSV(Excel で開ける)に書く。--prev か --state と一緒に使う")
+    ap.add_argument("--ics", help="これから登録が終わる取引先を、その日の予定(7日前に知らせる)にしたカレンダーのファイル(.ics)に書く。"
+                    "Google カレンダー・Outlook・iPhone に読み込める。毎日上書きしても同じ予定は増えない")
     ap.add_argument("--max-age", type=int, default=None,
                     help="公表データの一番新しい更新日が、判定の日より この日数より古いと知らせる(--state の既定は 7・0 で止める)")
     ap.add_argument("--log", help="確認の記録(CSV)。毎回、取引先ごとに いつ・どの時点の公表データで・どう判定したかを書き足す(消さない)")
@@ -100,6 +102,12 @@ def main(argv=None):
     if a.changes_csv:
         # 初回(前回の記録が無い日)は見出しだけ。Excel で文字化けしないよう BOM をつける
         Path(a.changes_csv).write_text(changes_to_csv(res, res["attribution"]), encoding="utf-8-sig", newline="")
+    if a.ics:
+        # 終わる日の予定だけのカレンダー(0.3.24)。同じ取引先・同じ日は同じ UID なので、読み込み直しても増えない
+        ics = ending_to_ics(res, res["attribution"])
+        Path(a.ics).write_text(ics, encoding="utf-8", newline="")
+        print(f"invoicewatch: これから登録が終わる取引先 {ics.count('BEGIN:VEVENT')}件の予定を {a.ics} に書きました"
+              f"(終わる日の終日・{ICS_ALARM_DAYS}日前に知らせる)", file=sys.stderr)
     if a.state:
         _write_state(Path(a.state), text)
     if a.log:
