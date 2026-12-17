@@ -211,6 +211,10 @@
       last = res; lastChanges = changes; store(res); refreshStoreButtons();
       // 前回と比べた日だけ「変わった取引先だけ CSV」を出す(0.3.22。Python の --changes-csv と同じ中身)
       $("changesCsvBtn").hidden = !changes;
+      // これから登録が終わる取引先がある日だけ「カレンダーに入れる(.ics)」を出す(0.3.24。Python の --ics と同じ中身)
+      var nEnd = IW.endingCount(res);
+      $("icsBtn").hidden = !nEnd;
+      if (nEnd) $("icsBtn").textContent = "登録が終わる日をカレンダーに(.ics・" + nEnd + "件)";
       render(res, changes);
       // 会計ソフトの書き出しなど、決まった見出しでない時だけ「どの列を使ったか」を出す
       $("msg").textContent = [note, IW.describeColumns(pinfo)].filter(function (x) { return x; }).join(" ");
@@ -236,6 +240,9 @@
   $("csvBtn").addEventListener("click", function () { if (last) download("取引先の確認_" + last.on + ".csv", "﻿" + IW.resultsToCsv(last), "text/csv"); });
   $("changesCsvBtn").addEventListener("click", function () {
     if (last && lastChanges) download("変わった取引先_" + last.on + ".csv", "\ufeff" + IW.changesToCsv(last, lastChanges), "text/csv");
+  });
+  $("icsBtn").addEventListener("click", function () {
+    if (last) download("登録が終わる日_" + last.on + ".ics", IW.endingToIcs(last), "text/calendar");
   });
   $("jsonBtn").addEventListener("click", function () { if (last) download("取引先の確認_" + last.on + ".json", JSON.stringify(last, null, 1), "application/json"); });
 })();
