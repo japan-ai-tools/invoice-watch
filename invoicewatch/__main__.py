@@ -2,6 +2,7 @@
                         [--date 2026-11-11] [--out 今回.json] [--text] [--changes-csv 変わった取引先.csv] [--ics 登録が終わる日.ics]
                         [--max-age 7] [--log 確認の記録.csv] [--period 2026]
 python -m invoicewatch --demo   # 見本のデータで「前回から変わった取引先だけ」が出る所を見る(何も用意しなくてよい)
+python -m invoicewatch --demo 1月   # 1月1日に個人事業者の取引先の登録が終わった後の1月の朝の見本
 
 --state を付けると、前回の結果をそのファイルから読み、今回の結果を同じファイルに書く(毎日の見張りがコマンド1つ)。
 
@@ -48,10 +49,12 @@ def main(argv=None):
     ap.add_argument("--log", help="確認の記録(CSV)。毎回、取引先ごとに いつ・どの時点の公表データで・どう判定したかを書き足す(消さない)")
     ap.add_argument("--period", help="期間の確かめ(年末・確定申告の前に): 2026 か 2026-01-01:2026-12-31。"
                     "その期間のうち登録が無かった日のある取引先と、その日付・経過措置の割合を出す")
-    ap.add_argument("--demo", action="store_true", help="見本のデータ(examples/demo/)で2日分を動かして見せる")
+    ap.add_argument("--demo", nargs="?", const="11月", choices=("11月", "1月"),
+                    help="見本のデータ(examples/demo/)で2日分を動かして見せる。"
+                    "「--demo 1月」は 1月1日に個人事業者の取引先の登録が終わった後の朝(2027-01-05)を見せる")
     a = ap.parse_args(argv)
     if a.demo:
-        return demo()
+        return demo(month=a.demo)
     if not a.partners or not a.records:
         ap.error("取引先の一覧(CSV か .xlsx)と公表データを渡してください(まず試すなら python -m invoicewatch --demo)")
     if a.prev and a.state:
@@ -166,8 +169,11 @@ def _append_log(path, old, res, source, now=None):
 DEMO_DIR =Path(__file__).resolve().parent.parent / "examples" / "demo"
 
 
-def demo(out=None):
-    """見本で2日分を動かす: 11/10 の全件で記録 → 11/12 の差分を重ねて、変わった取引先だけを出す"""
+def demo(out=None, month="11月"):
+    """見本で2日分を動かす。
+    11月: 11/10 の全件で記録 → 11/12 の差分を重ねて、変わった取引先だけを出す
+    1月: 11/12 の記録 → 2027-01-05。1月1日に失効した個人事業者の取引先だけが届き、
+         公表データにある取引先以外の失効(差分 20270105)は届かない"""
     out = out or sys.stdout
     d = DEMO_DIR
     if not d.is_dir():
@@ -176,15 +182,27 @@ def demo(out=None):
     partners = load_partners_csv(decode_text((d / "取引先.csv").read_bytes()))
     full = load_public_records((d / "公表データ_全件_20261110.csv").read_bytes())
     diff = load_public_records((d / "公表データ_差分_20261112.csv").read_bytes())
+    names = ["公表データ_全件_20261110.csv", "公表データ_差分_20261112.csv"]
     day1 = check_partners(partners, full, on="2026-11-10")
-    day2 = check_partners(partners, merge_records(full, diff), on="2026-11-12")
-    day2["changes"] = diff_results(day1, day2)
-    day2["freshness"] = freshness(merge_records(full, diff), on="2026-11-12", max_age=7,
-                                  names=["公表データ_全件_20261110.csv", "公表データ_差分_20261112.csv"])
+    nov = merge_records(full, diff)
+    day2 = check_partners(partners, nov, on="2026-11-12")
+    if month == "1月":
+        jan_name = "公表データ_差分_20270105.csv"
+        jan = merge_records(nov, load_public_records((d / jan_name).read_bytes()))
+        prev, day2, recs, on, names = day2, check_partners(partners, jan, on="2027-01-05"), jan, "2027-01-05", names + [jan_name]
+        head = ("見本(架空の取引先・架空の番号)で、11/12 に記録 → 年が明けた 2027-01-05 にもう一度動かした結果です。\n"
+                "届出で登録をやめた個人事業者は、多くが 1月1日に失効します(翌課税期間の初日。国税庁 D1-70)。\n"
+                "公表データの 1/5 の差分には取引先でない事業者の失効も2件ありますが、あなたの一覧の取引先だけが届きます。\n")
+    else:
+        prev, recs, on = day1, nov, "2026-11-12"
+        head = "見本(架空の取引先・架空の番号)で、11/10 に記録 → 11/12 にもう一度動かした結果です。\n"
+    day2["changes"] = diff_results(prev, day2)
+    day2["freshness"] = freshness(recs, on=on, max_age=7, names=names)
     day2["attribution"] = ATTRIBUTION_DOWNLOAD
-    print("見本(架空の取引先・架空の番号)で、11/10 に記録 → 11/12 にもう一度動かした結果です。\n"
-          "ふだんは: python -m invoicewatch 取引先.csv 公表データ.zip --state 見張り.json --text\n", file=out)
+    print(head + "ふだんは: python -m invoicewatch 取引先.csv 公表データ.zip --state 見張り.json --text\n", file=out)
     print(format_text(day2), file=out, end="")
+    if month != "1月":
+        print("\n1月1日に登録が終わった後の朝の見本: python -m invoicewatch --demo 1月", file=out)
     return 0
 
 
