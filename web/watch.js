@@ -1530,11 +1530,31 @@
     return Object.keys(seen).length;
   }
 
+  // 画面の「1月の朝の見本」(0.3.26)。examples/demo/ の4つのファイルと1文字まで同じ(テストで比べる)。架空の取引先・架空の番号
+  var DEMO_FILES = {
+    "取引先.csv": "名前,登録番号,取引日\n見本商事株式会社,T9234567890123,\n株式会社見本工業,T9111111111111,\n山田見本(内装),T2000000000001,\n佐藤見本(電気工事),T3000000000002,\n",
+    "公表データ_全件_20261110.csv": "1,T9234567890123,01,0,2,1,1,2023-10-01,2023-10-01,,,東京都千代田区見本町1-1,13,101,,,,,見本商事株式会社,,,,,\n2,T9111111111111,01,0,2,1,1,2023-10-01,2023-10-01,,,東京都千代田区見本町1-1,13,101,,,,,株式会社見本工業,,,,,\n3,T2000000000001,01,0,1,1,1,2023-10-01,2023-10-01,,,,,,,,,,,,,,,\n4,T3000000000002,01,0,1,1,1,2024-01-01,2024-01-01,,,,,,,,,,,,,,,\n",
+    "公表データ_差分_20261112.csv": "1,T9111111111111,02,0,2,1,1,2023-10-01,2026-11-11,,,東京都千代田区見本町1-1,13,101,,,,,株式会社見本テック,,,,,\n2,T3000000000002,04,0,1,1,1,2024-01-01,2026-11-11,2026-11-11,,,,,,,,,,,,,,\n3,T2000000000001,03,0,1,1,1,2023-10-01,2026-11-11,,2027-01-01,,,,,,,,,,,,,\n",
+    "公表データ_差分_20270105.csv": "1,T5000000000004,03,0,1,1,1,2023-10-01,2027-01-04,,2027-01-01,,,,,,,,,,,,,\n2,T6000000000005,03,0,1,1,1,2024-04-01,2027-01-04,,2027-01-01,,,,,,,,,,,,,\n"
+  };
+  // Python の --demo 1月 と同じ2日分: 11/10 の全件+11/12 の差分で 11/12 に記録した結果(前回)と、1/5 の差分を重ねて 2027-01-05 に動かす材料
+  function januaryDemo() {
+    var f = DEMO_FILES, names = ["公表データ_全件_20261110.csv", "公表データ_差分_20261112.csv", "公表データ_差分_20270105.csv"];
+    var partners = loadPartnersCsv(f["取引先.csv"]);
+    var nov = mergeRecords(loadPublicRecords(f[names[0]]), loadPublicRecords(f[names[1]]));
+    return {
+      partnersText: f["取引先.csv"],
+      recordsText: names.map(function (n) { return f[n]; }).join(""),   // 古い順に重ねた公表データ(全件の上に差分2つ)
+      names: names, on: "2027-01-05", prevOn: "2026-11-12",
+      prev: checkPartners(partners, nov, "2026-11-12", FREE_LIMIT, null)
+    };
+  }
+
   var api = { decodeBytes: decodeBytes, toDate: toDate, ATTRIBUTION_API: ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD: ATTRIBUTION_DOWNLOAD, FREE_LIMIT: FREE_LIMIT,
     STATUS_JA: STATUS_JA, normalizeRegno: normalizeRegno, isExcelDamaged: isExcelDamaged, loadPublicRecords: loadPublicRecords,
     loadPartnersCsv: loadPartnersCsv, readPartnersCsv: readPartnersCsv, describeColumns: describeColumns, checkPartners: checkPartners, parsePeriod: parsePeriod, periodGaps: periodGaps, periodLines: periodLines, parseAmount: parseAmount, amountLines: amountLines, diffResults: diffResults,
     resultsToCsv: resultsToCsv, changesToCsv: changesToCsv, endingToIcs: endingToIcs, endingCount: endingCount, CHANGES_CSV_HEAD: CHANGES_CSV_HEAD, parseCsv: parseCsv, mergeRecords: mergeRecords, countRecords: countRecords,
-    readDownloadZip: readDownloadZip, readXlsxRows: readXlsxRows, partnersFileText: partnersFileText, readPartnersFile: readPartnersFile, loadPublicRecordsBytes: loadPublicRecordsBytes, partnerNumbers: partnerNumbers, loadPublicFile: loadPublicFile, DOWNLOAD_COLUMNS: DOWNLOAD_COLUMNS };
+    readDownloadZip: readDownloadZip, readXlsxRows: readXlsxRows, partnersFileText: partnersFileText, readPartnersFile: readPartnersFile, januaryDemo: januaryDemo, DEMO_FILES: DEMO_FILES, loadPublicRecordsBytes: loadPublicRecordsBytes, partnerNumbers: partnerNumbers, loadPublicFile: loadPublicFile, DOWNLOAD_COLUMNS: DOWNLOAD_COLUMNS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.InvoiceWatch = api;
 })(typeof window !== "undefined" ? window : this);
