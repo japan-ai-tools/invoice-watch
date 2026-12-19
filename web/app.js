@@ -125,6 +125,30 @@
     $("onDate").value = "2026-11-11";
     $("period").value = "2026";   // 見本では期間の確かめも見せる(途中で取消・失効した2件が並ぶ)
   });
+  // 1月の朝の見本(0.3.26。Python の --demo 1月 と同じ材料): 11/12 の結果を前回にして 2027-01-05 に確かめる。
+  // 1月1日に失効した個人事業者の取引先だけが「変わった取引先」に届き、取引先でない事業者の失効2件は届かない。押せばすぐ結果が出る
+  $("januaryBtn").addEventListener("click", function () {
+    var d = IW.januaryDemo();
+    recordFiles = null; fileCache = null; partnersSheet = null;
+    $("partnersText").value = d.partnersText;
+    $("recordsText").value = d.recordsText;
+    $("onDate").value = d.on;
+    $("period").value = "";
+    prev = d.prev;
+    $("usePrevBtn").textContent = "見本の前回(" + d.prevOn + ")を使います";
+    $("runBtn").click();
+    prev = null;   // 見本の前回は、この1回だけ。次に本当の一覧を確かめる時に混ざらない
+    $("usePrevBtn").textContent = "この端末の前回を使う";
+    if (!running) $("msg").textContent = "見本(架空の取引先・架空の番号): " + d.prevOn + " に記録 → 年が明けた " + d.on +
+      " にもう一度確かめた結果です。届出で登録をやめた個人事業者は、多くが 1月1日に失効します(国税庁 D1-70)。" +
+      "公表データの 1/5 の差分には取引先でない事業者の失効も2件ありますが、一覧の取引先だけが届きます";
+    try { $("changesBox").scrollIntoView({ block: "start" }); } catch (e) { /* 古い端末はそのまま */ }
+  });
+  // 見本の結果はこの端末に残さない(残すと、本当の一覧を確かめる日に見本が「前回」になってしまう)
+  function isSample() {
+    var t = $("partnersText").value;
+    return t === SAMPLE_PARTNERS || t === IW.DEMO_FILES["取引先.csv"];
+  }
 
   function el(tag, text, cls) { var e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
 
@@ -186,7 +210,7 @@
         else if (c.kind === "popular_name") s += "公表の通称・旧姓が「" + c.before + "」→「" + c.now + "」";
         else if (c.kind === "ending") s += c.now ? (c.now + " に" + (c.as || "登録が終わる") + "になると公表された(この日以後の請求書を確かめる)")
           : ("前回 公表されていた " + c.before + " の取消・失効の予定が消えた");
-        else s += c.before + " → " + c.now;
+        else s += c.before + " → " + c.now + (c.since ? "(" + c.since + " から。この日以後の取引の請求書を確かめてください)" : "");
         ul.appendChild(el("li", s));
       });
     } else cb.hidden = true;
@@ -208,7 +232,8 @@
       var period = $("period").value.trim();
       var res = IW.checkPartners(partners, records, $("onDate").value, IW.FREE_LIMIT, period || null);
       var changes = prev ? IW.diffResults(prev, res) : null;
-      last = res; lastChanges = changes; store(res); refreshStoreButtons();
+      last = res; lastChanges = changes;
+      if (!isSample()) { store(res); refreshStoreButtons(); }
       // 前回と比べた日だけ「変わった取引先だけ CSV」を出す(0.3.22。Python の --changes-csv と同じ中身)
       $("changesCsvBtn").hidden = !changes;
       // これから登録が終わる取引先がある日だけ「カレンダーに入れる(.ics)」を出す(0.3.24。Python の --ics と同じ中身)
