@@ -137,3 +137,55 @@ def format_text(res):
         out.append(res["attribution"])
     out.append("国税庁の公式の道具ではなく、税務の助言でもありません。大事な取引は公表サイトでも確かめてください")
     return "\n".join(out) + "\n"
+
+
+_FIX_JA = {"bad_number": "番号の形", "excel_damaged": "Excel で崩れた番号", "same_number": "同じ番号が別の名前",
+           "corp_mismatch": "登録番号と法人番号の食い違い",
+           "corp_digit": "法人の番号なのに検査用数字が合わない", "date_unreadable": "取引日が読めない"}
+
+
+def format_precheck(pre, partners_path="取引先.csv"):
+    """precheck_partners の結果を日本語の短い報告にする(0.3.27・公表データなしの点検)"""
+    fix, nonum, corp, digit = pre["fix"], pre["no_number"], pre["from_corporate"], pre["check_digit"]
+    out = [f"取引先インボイス見張り 一覧の点検(公表データなし・通信しない) — 取引先 {pre['total']}件",
+           f"  {pre['note']}。公表データと照らす登録番号: {pre['lookup']}件"
+           + (f"(うち法人番号から作る番号 {len(corp)}件)" if corp else "")]
+    out.append("")
+    out.append(f"■ 照らす前に直す所: {len(fix)}件" + ("(ありません)" if not fix else ""))
+    for r in fix:
+        what = "・".join(_FIX_JA[x] for x in r["reasons"])
+        if r["reasons"] == ["corp_digit"]:
+            detail = "法人の登録番号は T+法人番号 で、検査用数字が必ず合います。請求書の番号と見比べてください"
+        else:
+            detail = next((n for n in r["notes"] if not n.startswith(("先頭の T", "取引日 ", "法人番号の検査用数字"))), "")
+        out.append(f"  - {r['name'] or '(名前なし)'} {r['input'] or ''}".rstrip() + f": {what}" + (f"。{detail}" if detail else ""))
+    if digit:
+        out.append("")
+        out.append(f"■ 法人番号の検査用数字と合わない番号: {len(digit)}件(個人事業者の番号ならふつうです。法人なら写し間違いの恐れ)")
+        for r in digit:
+            out.append(f"  - {r['name'] or '(名前なし)'} {r['number']}")
+        out.append("  公表データと照らすと、個人事業者か・登録があるかが分かります")
+    if corp:
+        out.append("")
+        out.append(f"■ 登録番号の欄が空で、法人番号から照らす取引先: {len(corp)}件")
+        for r in corp:
+            out.append(f"  - {r['name'] or '(名前なし)'}: {r['number']} で照らします")
+    if nonum:
+        out.append("")
+        out.append(f"■ 登録番号なし(登録のない相手として扱う・一人親方など): {len(nonum)}件")
+        for r in nonum:
+            rate = r.get("deduction_rate")
+            tail = ""
+            if rate is not None:
+                tail = f": 取引日 {r.get('date')} の経過措置 {rate}%" if rate else f": 取引日 {r.get('date')} は経過措置の後(控除できない)"
+            out.append(f"  - {r['name'] or '(名前なし)'}{tail}")
+        out.append("  誤りではありません。登録している相手なら、請求書の登録番号を一覧に入れてください")
+    out.append("")
+    out.append(f"■ 形の問題なし: {pre['ok']}件")
+    out.append("")
+    out.append("■ 次: 公表データを取って照らす(取消・失効・名称の食い違い・前回から変わった取引先が分かります)")
+    out.append(f"  1. 国税庁の公表サイトのダウンロード {pre['download_page']} から、全件データ(CSV の ZIP)を1つのフォルダに置く")
+    out.append("     (毎日の差分も同じフォルダへ。差分は python -m invoicewatch.nta_download そのフォルダ でも取れます。通信するのはこれだけ)")
+    out.append(f"  2. python -m invoicewatch {partners_path} そのフォルダ --state 見張り.json --text")
+    out.append("国税庁の公式の道具ではなく、税務の助言でもありません")
+    return "\n".join(out) + "\n"
