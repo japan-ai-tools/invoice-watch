@@ -1,6 +1,7 @@
 """python -m invoicewatch 取引先.csv(または 取引先.xlsx) 公表データ [公表データ ...] [--source download|api] [--prev 前回.json | --state 見張り.json]
                         [--date 2026-11-11] [--out 今回.json] [--text] [--changes-csv 変わった取引先.csv] [--ics 登録が終わる日.ics]
                         [--max-age 7] [--log 確認の記録.csv] [--period 2026]
+python -m invoicewatch 取引先.csv   # 一覧だけの点検(公表データなし・通信しない): 照らす前に直す所と、照らす番号の数(0.3.27)
 python -m invoicewatch --demo   # 見本のデータで「前回から変わった取引先だけ」が出る所を見る(何も用意しなくてよい)
 python -m invoicewatch --demo 1月   # 1月1日に個人事業者の取引先の登録が終わった後の1月の朝の見本
 
@@ -23,17 +24,18 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
-from .report import format_text
+from .report import format_precheck, format_text
 
 from .watch import (ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD, changes_to_csv, check_log_header, check_partners, count_records, decode_text, diff_results,
                     freshness, load_partners_csv, load_public_file, load_public_records, log_rows_csv, merge_records, partner_numbers)
-from .watch import ICS_ALARM_DAYS, describe_columns, ending_to_ics, read_partners_file
+from .watch import ICS_ALARM_DAYS, describe_columns, ending_to_ics, precheck_partners, read_partners_file
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="invoicewatch", description="取引先の登録番号を国税庁の公表データと照らす(通信しない)")
     ap.add_argument("partners", nargs="?", help="取引先の一覧(CSV か Excel の .xlsx。.xlsx は最初のシートを読む)")
-    ap.add_argument("records", nargs="*", help="公表データ(ダウンロードの ZIP・CSV、Web-API の JSON)か、それを置いたフォルダ。古い順")
+    ap.add_argument("records", nargs="*", help="公表データ(ダウンロードの ZIP・CSV、Web-API の JSON)か、それを置いたフォルダ。古い順。"
+                    "省くと一覧だけの点検(照らす前に直す所を出す・通信しない)")
     ap.add_argument("--source", choices=("download", "api"), default="download",
                     help="公表データの出どころ(取得元の表示が変わる)。既定は download(公表サイトのダウンロード)")
     ap.add_argument("--prev", help="前回の結果(JSON)。変わった取引先だけを changes に出す")
@@ -55,8 +57,16 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.demo:
         return demo(month=a.demo)
-    if not a.partners or not a.records:
+    if not a.partners:
         ap.error("取引先の一覧(CSV か .xlsx)と公表データを渡してください(まず試すなら python -m invoicewatch --demo)")
+    if not a.records:
+        # 一覧だけの点検(0.3.27): 公表データなし・通信なしで、照らす前に直す所と照らす番号の数を出す
+        later = [o for o, v in (("--state", a.state), ("--prev", a.prev), ("--changes-csv", a.changes_csv), ("--ics", a.ics),
+                                ("--log", a.log), ("--period", a.period)) if v]
+        if later:
+            ap.error(f"{'・'.join(later)} は公表データと照らすときに使います。公表データ(ZIP・CSV かそのフォルダ)も渡してください"
+                     "(一覧だけの点検なら 取引先の一覧 だけを渡す)")
+        return precheck(a)
     if a.prev and a.state:
         ap.error("--prev と --state は どちらか1つにしてください")
     if a.changes_csv and not (a.prev or a.state):
@@ -121,6 +131,23 @@ def main(argv=None):
     if a.state and not res.get("first_run"):
         return 1 if res["changes"] else 0
     return 1 if res["alerts"] else 0
+
+
+def precheck(a):
+    """取引先の一覧だけの点検(0.3.27)。公表データを読まず・通信せず、照らす前に直す所を出す。
+    終了コード: 0 = 直す所なし / 1 = 直す所あり / 2 = 一覧が読めない"""
+    try:
+        pinfo = read_partners_file(Path(a.partners).read_bytes())
+    except (OSError, ValueError, UnicodeDecodeError, zipfile.BadZipFile) as e:
+        print(f"invoicewatch: 動かせませんでした: {e}", file=sys.stderr)
+        return 2
+    if describe_columns(pinfo):
+        print("invoicewatch: " + describe_columns(pinfo), file=sys.stderr)
+    pre = precheck_partners(pinfo["partners"], on=a.date)
+    if a.out:
+        Path(a.out).write_text(json.dumps(pre, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(format_precheck(pre, partners_path=a.partners), end="")
+    return 1 if pre["fix"] else 0
 
 
 RECORD_SUFFIXES = (".zip", ".csv", ".json")
