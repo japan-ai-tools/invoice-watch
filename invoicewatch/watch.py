@@ -1646,3 +1646,62 @@ def check_log_header(data):
         raise ValueError("--log のファイルは確認の記録ではないようです(1行目の見出しが違います)。"
                          "上書き・書き足しはしないので、新しいファイル名を指定してください")
     return False
+
+
+# 一覧だけの点検(0.3.27)。前の版は公表データが無いと何も出さず止まったので、初めての人は「どのファイルを取ればよいか」を
+# 調べる前に、自分の一覧が読めるのかも分からなかった。取引先の一覧だけを渡すと、公表データなし・通信なしで、
+# 照らす前に直す所(形の誤り・Excel で崩れた番号・一覧の中で同じ番号が別の名前・登録番号と法人番号の食い違い・読めない取引日)と、
+# 照らす番号の数・登録番号なしの取引先(一人親方など)を出す。登録の有無は判定しない(公表データが要る)
+PRECHECK_FIX = ("bad_number", "excel_damaged", "corp_digit", "same_number", "corp_mismatch", "date_unreadable")
+
+
+def looks_corporate(name):
+    """名前の頭か終わりに法人の種類(株式会社・(株)・合同会社 など)があるか。法人の登録番号は T+法人番号 なので、
+    検査用数字が合わなければ写し間違い。個人事業者の番号は検査の対象外なので、法人と分からない名前には言い切らない"""
+    n = _norm_name(name).lower()
+    return any(n != f and (n.startswith(f) or n.endswith(f)) for f in LEGAL_FORMS)
+PRECHECK_NOTE = "公表データが無いので、登録の有無はまだ判定していません"
+DOWNLOAD_PAGE = "https://www.invoice-kohyo.nta.go.jp/download/index.html"
+
+
+def precheck_partners(partners, on=None):
+    """取引先の一覧だけを点検する(公表データなし・通信しない)。返り値: on・total・lookup(照らす番号の数)・
+    from_corporate(法人番号から T+法人番号 を作って照らす行)・no_number(登録番号なしの行)・fix(直す所の行)・
+    check_digit(法人なら番号の誤りの恐れ。個人事業者なら問題なし)・columns_note は呼ぶ側で足す"""
+    res = check_partners(partners, {}, on=on)
+    rows = res["results"]
+    fix, nonum, corp, digit, ok = [], [], [], [], 0
+    for p, r in zip(partners, rows):
+        reasons = []
+        if r["status"] == "bad_number":
+            reasons.append("excel_damaged" if r.get("excel_damaged") else "bad_number")
+        digit_bad = r["status"] == "not_found" and any(n.startswith(_CHECK_DIGIT_NOTE) for n in r["notes"])
+        if digit_bad and looks_corporate(r["name"]):
+            reasons.append("corp_digit")
+        if r.get("same_number_as"):
+            reasons.append("same_number")
+        if r.get("corp_mismatch"):
+            reasons.append("corp_mismatch")
+        if r.get("date_unreadable"):
+            reasons.append("date_unreadable")
+        notes = [n for n in r["notes"] if not n.startswith("法人番号 ") or "公表データにありません" not in n]
+        row = {"name": r["name"], "input": r["input"], "number": r["number"], "notes": notes, "reasons": reasons}
+        if r["status"] == "no_number" and r.get("corp_checked"):
+            c, _ = corporate_number(p.get("corporate_number"))
+            row["number"] = "T" + c
+            row["notes"] = [n for n in notes if n != NO_NUMBER_NOTE] + [
+                f"登録番号の欄が空なので、法人番号 {c} から作った T{c} で照らします(法人の登録番号は T+法人番号)"]
+            corp.append(row)
+        elif r["status"] == "no_number":
+            row["deduction_rate"] = r.get("deduction_rate")
+            row["date"] = r.get("date", "")
+            nonum.append(row)
+        if reasons:
+            fix.append(row)
+        elif digit_bad:
+            digit.append(row)
+        elif r["status"] == "not_found":
+            ok += 1
+    return {"on": res["on"], "precheck": True, "total": len(rows), "lookup": len(partner_numbers(partners)),
+            "ok": ok, "from_corporate": corp, "no_number": nonum, "fix": fix, "check_digit": digit,
+            "note": PRECHECK_NOTE, "download_page": DOWNLOAD_PAGE}
