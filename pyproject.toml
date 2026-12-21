@@ -1,0 +1,33 @@
+# 0.3.29: リポジトリを取ってこなくても1行で入る・試せる(pip / pipx / uvx)。標準ライブラリだけなので依存は無い
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "invoice-watch"
+version = "0.3.29"
+description = "取引先の一覧の登録番号を国税庁の公表データと照らし、変わった取引先だけを返す(標準ライブラリだけ・照らす本体は通信しない)"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+dependencies = []
+keywords = ["invoice", "japan", "qualified-invoice", "t-number", "national-tax-agency", "offline"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Natural Language :: Japanese",
+    "Topic :: Office/Business :: Financial :: Accounting",
+]
+
+[project.urls]
+Homepage = "https://github.com/japan-ai-tools/invoice-watch"
+
+[project.scripts]
+invoice-watch = "invoicewatch.__main__:main"
+invoice-watch-download = "invoicewatch.nta_download:main"
+
+[tool.setuptools]
+packages = ["invoicewatch"]
+
+[tool.setuptools.package-data]
+invoicewatch = ["demo/*.csv"]
