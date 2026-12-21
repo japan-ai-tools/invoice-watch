@@ -1550,11 +1550,109 @@
     };
   }
 
+
+  // 一覧だけの点検(0.3.28・Python の precheck_partners・format_precheck と同じ)。公表データを入れる前に、
+  // 照らす前に直す所(番号の形・Excel で崩れた番号・法人の名前なのに検査用数字が合わない番号・同じ番号が別の名前・
+  // 登録番号と法人番号の食い違い・読めない取引日)と照らす番号の数を出す。登録の有無は判定しない。件数の上限なし(照らさないので)
+  var PRECHECK_FIX = ["bad_number", "excel_damaged", "corp_digit", "same_number", "corp_mismatch", "date_unreadable"];
+  var PRECHECK_NOTE = "公表データが無いので、登録の有無はまだ判定していません";
+  var DOWNLOAD_PAGE = "https://www.invoice-kohyo.nta.go.jp/download/index.html";
+  var CHECK_DIGIT_NOTE = "法人番号の検査用数字と合いません";
+  function looksCorporate(name) {
+    var n = normName(name).toLowerCase();
+    return LEGAL_FORMS.some(function (f) {
+      return n !== f && (n.slice(0, f.length) === f || (n.length >= f.length && n.slice(-f.length) === f));
+    });
+  }
+  function precheckPartners(partners, on) {
+    var res = checkPartners(partners, {}, on, null, null), rows = res.results;
+    var fix = [], nonum = [], corp = [], digit = [], ok = 0;
+    rows.forEach(function (r, i) {
+      var p = partners[i], reasons = [];
+      if (r.status === "bad_number") reasons.push(r.excel_damaged ? "excel_damaged" : "bad_number");
+      var digitBad = r.status === "not_found" && r.notes.some(function (n) { return n.indexOf(CHECK_DIGIT_NOTE) === 0; });
+      if (digitBad && looksCorporate(r.name)) reasons.push("corp_digit");
+      if (r.same_number_as && r.same_number_as.length) reasons.push("same_number");
+      if (r.corp_mismatch) reasons.push("corp_mismatch");
+      var notes = r.notes.filter(function (n) { return !(n.indexOf("法人番号 ") === 0 && n.indexOf("公表データにありません") >= 0); });
+      // 0.3.28: 番号のある行の取引日は照らす時にしか読まなかった。点検でも読めない取引日を出す(Python と同じ)
+      if (!r.date_unreadable && (r.status === "not_found" || r.status === "bad_number") && String(p.date || "").trim() && !toDate(p.date)) {
+        r.date_unreadable = true;
+        notes.push("取引日「" + p.date + "」が読めません。取引日を直すと、照らす時にその日の時点で判定します");
+      }
+      if (r.date_unreadable) reasons.push("date_unreadable");
+      var row = { name: r.name, input: r.input, number: r.number, notes: notes, reasons: reasons };
+      if (r.status === "no_number" && r.corp_checked) {
+        var c = corporateNumber(p.corporate_number)[0];
+        row.number = "T" + c;
+        row.notes = notes.filter(function (n) { return n !== NO_NUMBER_NOTE; }).concat([
+          "登録番号の欄が空なので、法人番号 " + c + " から作った T" + c + " で照らします(法人の登録番号は T+法人番号)"]);
+        corp.push(row);
+      } else if (r.status === "no_number") {
+        row.deduction_rate = r.deduction_rate;
+        row.date = r.date || "";
+        nonum.push(row);
+      }
+      if (reasons.length) fix.push(row);
+      else if (digitBad) digit.push(row);
+      else if (r.status === "not_found") ok++;
+    });
+    return { on: res.on, precheck: true, total: rows.length, lookup: Object.keys(partnerNumbers(partners)).length,
+      ok: ok, from_corporate: corp, no_number: nonum, fix: fix, check_digit: digit,
+      note: PRECHECK_NOTE, download_page: DOWNLOAD_PAGE };
+  }
+  var FIX_JA = { bad_number: "番号の形", excel_damaged: "Excel で崩れた番号", same_number: "同じ番号が別の名前",
+    corp_mismatch: "登録番号と法人番号の食い違い", corp_digit: "法人の番号なのに検査用数字が合わない", date_unreadable: "取引日が読めない" };
+  // 画面の文。「■ 次」の前までは Python の format_precheck と1文字まで同じ(テストで比べる)。次の手順だけ画面の言葉にする
+  function precheckLines(pre) {
+    var fix = pre.fix, nonum = pre.no_number, corp = pre.from_corporate, digit = pre.check_digit;
+    var nm = function (r) { return r.name || "(名前なし)"; };
+    var out = ["取引先インボイス見張り 一覧の点検(公表データなし・通信しない) — 取引先 " + pre.total + "件",
+      "  " + pre.note + "。公表データと照らす登録番号: " + pre.lookup + "件" + (corp.length ? "(うち法人番号から作る番号 " + corp.length + "件)" : "")];
+    out.push("");
+    out.push("■ 照らす前に直す所: " + fix.length + "件" + (fix.length ? "" : "(ありません)"));
+    fix.forEach(function (r) {
+      var what = r.reasons.map(function (x) { return FIX_JA[x]; }).join("・"), detail;
+      if (r.reasons.length === 1 && r.reasons[0] === "corp_digit") detail = "法人の登録番号は T+法人番号 で、検査用数字が必ず合います。請求書の番号と見比べてください";
+      else detail = r.notes.filter(function (n) { return !/^(先頭の T|取引日 |法人番号の検査用数字)/.test(n); })[0] || "";
+      out.push(("  - " + nm(r) + " " + (r.input || "")).replace(/\s+$/, "") + ": " + what + (detail ? "。" + detail : ""));
+    });
+    if (digit.length) {
+      out.push("");
+      out.push("■ 法人番号の検査用数字と合わない番号: " + digit.length + "件(個人事業者の番号ならふつうです。法人なら写し間違いの恐れ)");
+      digit.forEach(function (r) { out.push("  - " + nm(r) + " " + r.number); });
+      out.push("  公表データと照らすと、個人事業者か・登録があるかが分かります");
+    }
+    if (corp.length) {
+      out.push("");
+      out.push("■ 登録番号の欄が空で、法人番号から照らす取引先: " + corp.length + "件");
+      corp.forEach(function (r) { out.push("  - " + nm(r) + ": " + r.number + " で照らします"); });
+    }
+    if (nonum.length) {
+      out.push("");
+      out.push("■ 登録番号なし(登録のない相手として扱う・一人親方など): " + nonum.length + "件");
+      nonum.forEach(function (r) {
+        var rate = r.deduction_rate, tail = "";
+        if (rate != null) tail = rate ? ": 取引日 " + r.date + " の経過措置 " + rate + "%" : ": 取引日 " + r.date + " は経過措置の後(控除できない)";
+        out.push("  - " + nm(r) + tail);
+      });
+      out.push("  誤りではありません。登録している相手なら、請求書の登録番号を一覧に入れてください");
+    }
+    out.push("");
+    out.push("■ 形の問題なし: " + pre.ok + "件");
+    out.push("");
+    out.push("■ 次: 公表データを入れて照らす(取消・失効・名称の食い違い・前回から変わった取引先が分かります)");
+    out.push("  1. 国税庁の公表サイトのダウンロード " + pre.download_page + " から、全件データ(CSV の ZIP)を取る");
+    out.push("  2. 上の「2. 国税庁の公表データ」でその ZIP を選び(毎日の差分も一緒に選べます)、もう一度「確かめる」を押す");
+    out.push("国税庁の公式の道具ではなく、税務の助言でもありません");
+    return out;
+  }
+
   var api = { decodeBytes: decodeBytes, toDate: toDate, ATTRIBUTION_API: ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD: ATTRIBUTION_DOWNLOAD, FREE_LIMIT: FREE_LIMIT,
     STATUS_JA: STATUS_JA, normalizeRegno: normalizeRegno, isExcelDamaged: isExcelDamaged, loadPublicRecords: loadPublicRecords,
     loadPartnersCsv: loadPartnersCsv, readPartnersCsv: readPartnersCsv, describeColumns: describeColumns, checkPartners: checkPartners, parsePeriod: parsePeriod, periodGaps: periodGaps, periodLines: periodLines, parseAmount: parseAmount, amountLines: amountLines, diffResults: diffResults,
     resultsToCsv: resultsToCsv, changesToCsv: changesToCsv, endingToIcs: endingToIcs, endingCount: endingCount, CHANGES_CSV_HEAD: CHANGES_CSV_HEAD, parseCsv: parseCsv, mergeRecords: mergeRecords, countRecords: countRecords,
-    readDownloadZip: readDownloadZip, readXlsxRows: readXlsxRows, partnersFileText: partnersFileText, readPartnersFile: readPartnersFile, januaryDemo: januaryDemo, DEMO_FILES: DEMO_FILES, loadPublicRecordsBytes: loadPublicRecordsBytes, partnerNumbers: partnerNumbers, loadPublicFile: loadPublicFile, DOWNLOAD_COLUMNS: DOWNLOAD_COLUMNS };
+    readDownloadZip: readDownloadZip, readXlsxRows: readXlsxRows, partnersFileText: partnersFileText, readPartnersFile: readPartnersFile, januaryDemo: januaryDemo, DEMO_FILES: DEMO_FILES, loadPublicRecordsBytes: loadPublicRecordsBytes, partnerNumbers: partnerNumbers, precheckPartners: precheckPartners, precheckLines: precheckLines, looksCorporate: looksCorporate, loadPublicFile: loadPublicFile, DOWNLOAD_COLUMNS: DOWNLOAD_COLUMNS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.InvoiceWatch = api;
 })(typeof window !== "undefined" ? window : this);
