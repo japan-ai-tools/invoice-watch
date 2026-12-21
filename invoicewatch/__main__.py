@@ -52,7 +52,7 @@ def main(argv=None):
     ap.add_argument("--period", help="期間の確かめ(年末・確定申告の前に): 2026 か 2026-01-01:2026-12-31。"
                     "その期間のうち登録が無かった日のある取引先と、その日付・経過措置の割合を出す")
     ap.add_argument("--demo", nargs="?", const="11月", choices=("11月", "1月"),
-                    help="見本のデータ(examples/demo/)で2日分を動かして見せる。"
+                    help="見本のデータ(examples/demo/ と同じ物)で2日分を動かして見せる。"
                     "「--demo 1月」は 1月1日に個人事業者の取引先の登録が終わった後の朝(2027-01-05)を見せる")
     a = ap.parse_args(argv)
     if a.demo:
@@ -193,7 +193,9 @@ def _append_log(path, old, res, source, now=None):
         f.write(rows)
 
 
-DEMO_DIR =Path(__file__).resolve().parent.parent / "examples" / "demo"
+# 0.3.29: 見本は包みの中(invoicewatch/demo/)にも入れた。pip・pipx・uvx で入れた時(リポジトリを取ってこない時)も
+# --demo が動く。中身は examples/demo/ と1文字まで同じ(テストで比べる)
+DEMO_DIR = Path(__file__).resolve().parent / "demo"
 
 
 def demo(out=None, month="11月"):
@@ -204,7 +206,7 @@ def demo(out=None, month="11月"):
     out = out or sys.stdout
     d = DEMO_DIR
     if not d.is_dir():
-        print(f"invoicewatch: 見本のフォルダ {d} がありません(リポジトリを丸ごと取ってきてから試してください)", file=sys.stderr)
+        print(f"invoicewatch: 見本のフォルダ {d} がありません(入れ直すか、リポジトリを丸ごと取ってきてから試してください)", file=sys.stderr)
         return 2
     partners = load_partners_csv(decode_text((d / "取引先.csv").read_bytes()))
     full = load_public_records((d / "公表データ_全件_20261110.csv").read_bytes())
