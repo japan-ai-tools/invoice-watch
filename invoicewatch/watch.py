@@ -562,8 +562,23 @@ def freshness(records, on=None, max_age=7, names=(), as_of=""):
     days = [d for d in [_to_date(data_as_of(records)), _to_date(as_of)] + [date_in_name(n) for n in names] if d]
     as_of = max(days).isoformat() if days else ""
     age = (on - _to_date(as_of)).days if as_of else None
-    stale = bool(max_age) and age is not None and age > max_age
-    return {"data_as_of": as_of, "age_days": age, "max_age": max_age or 0, "stale": stale}
+    # 0.3.28: 国税庁は年末年始(12月29日〜1月3日)に差分を出さない(公表サイトのダウンロードの説明)。12/25 の差分のまま
+    # 1/3 を迎えても止まったのではないので、その日数は古さに数えない(数えると毎年の正月に「取得が止まった」と誤って知らせる)
+    hol = year_end_days(_to_date(as_of), on) if as_of else 0
+    stale = bool(max_age) and age is not None and age - hol > max_age
+    return {"data_as_of": as_of, "age_days": age, "max_age": max_age or 0, "stale": stale, "year_end_days": hol}
+
+
+def year_end_days(since, until):
+    """since の翌日から until までのうち、国税庁が公表データを出さない年末年始(12月29日〜1月3日)の日数"""
+    if not since or not until or until <= since:
+        return 0
+    n, d = 0, since + timedelta(days=1)
+    while d <= until:
+        if (d.month == 12 and d.day >= 29) or (d.month == 1 and d.day <= 3):
+            n += 1
+        d += timedelta(days=1)
+    return n
 
 
 def _pick(records):
@@ -1682,9 +1697,14 @@ def precheck_partners(partners, on=None):
             reasons.append("same_number")
         if r.get("corp_mismatch"):
             reasons.append("corp_mismatch")
+        notes = [n for n in r["notes"] if not n.startswith("法人番号 ") or "公表データにありません" not in n]
+        # 0.3.28: 番号のある行の取引日は、照らす時(公表データにある時)にしか読まなかった。点検でも読めない取引日を出す
+        if not r.get("date_unreadable") and r["status"] in ("not_found", "bad_number") and str(p.get("date") or "").strip() \
+                and not _to_date(p.get("date")):
+            r["date_unreadable"] = True
+            notes.append(f"取引日「{p.get('date')}」が読めません。取引日を直すと、照らす時にその日の時点で判定します")
         if r.get("date_unreadable"):
             reasons.append("date_unreadable")
-        notes = [n for n in r["notes"] if not n.startswith("法人番号 ") or "公表データにありません" not in n]
         row = {"name": r["name"], "input": r["input"], "number": r["number"], "notes": notes, "reasons": reasons}
         if r["status"] == "no_number" and r.get("corp_checked"):
             c, _ = corporate_number(p.get("corporate_number"))
