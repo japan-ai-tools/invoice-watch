@@ -216,6 +216,28 @@
     } else cb.hidden = true;
   }
 
+  // 一覧だけの点検の結果(0.3.28)。端末には残さない(前回の結果にしない)。通信しない
+  function showPrecheck(partners, pinfo) {
+    var pre = IW.precheckPartners(partners, $("onDate").value), box = $("precheckBody"), ul = null, sec = "";
+    box.textContent = "";
+    IW.precheckLines(pre).slice(1).forEach(function (line) {
+      if (!line) { ul = null; return; }
+      if (/^■ /.test(line)) { sec = line.slice(2); box.appendChild(el("h2", sec)); ul = null; return; }
+      if (/^  - /.test(line)) {
+        if (!ul) { ul = el("ul", null, "changes"); box.appendChild(ul); }
+        ul.appendChild(el("li", line.slice(4), sec.indexOf("照らす前に直す所") === 0 ? "alert" : null));
+        return;
+      }
+      box.appendChild(el("p", line.trim(), "note")); ul = null;
+    });
+    $("precheckHead").textContent = "一覧の点検 — 取引先 " + pre.total + "件(直す所 " + pre.fix.length + "件)";
+    $("precheckCard").hidden = false;
+    $("resultCard").hidden = true;
+    last = null; lastChanges = null;
+    $("msg").textContent = [IW.describeColumns(pinfo)].filter(function (x) { return x; }).join(" ");
+    return pre;
+  }
+
   var running = false;
   $("runBtn").addEventListener("click", function () {
     if (running) return;
@@ -226,8 +248,10 @@
       if (partnersSheet && $("partnersText").value === partnersFromFile) { pinfo.sheet = partnersSheet.sheet; pinfo.sheets = partnersSheet.sheets; }
       partners = pinfo.partners;
       if (!partners.length) throw new Error("取引先の一覧が空です(1行目は見出し: 名前,登録番号,取引日)");
-      if (!$("recordsText").value.trim()) throw new Error("国税庁の公表データを入れてください");
     } catch (e) { $("msg").textContent = e.message || String(e); return; }
+    // 公表データがまだ無い時は止めずに、一覧だけを点検する(0.3.28・Python の「python -m invoicewatch 取引先.csv」と同じ)
+    if (!$("recordsText").value.trim()) { showPrecheck(partners, pinfo); return; }
+    $("precheckCard").hidden = true;
     function finish(records, note) {
       var period = $("period").value.trim();
       var res = IW.checkPartners(partners, records, $("onDate").value, IW.FREE_LIMIT, period || null);
