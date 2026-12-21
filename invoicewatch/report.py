@@ -61,6 +61,9 @@ def format_text(res):
         out.append("")
         out.append(f"■ 公表データが古いままです: 一番新しい更新 {f['data_as_of']}({f['age_days']}日前・目安 {f['max_age']}日)")
         out.append("  差分の取得が止まっていると、取消・失効が起きても「変化なし」と出ます。公表データ(差分)を取り直してください")
+    elif f.get("data_as_of") and f.get("year_end_days") and f.get("max_age"):
+        out.append(f"(公表データの一番新しい更新: {f['data_as_of']}・{f['age_days']}日前。年末年始(12月29日〜1月3日)は"
+                   f"国税庁が差分を出さないので、その {f['year_end_days']}日は古さに数えていません。年明けの差分は1月4日の朝6時以降に出ます)")
     elif f.get("data_as_of"):
         out.append(f"(公表データの一番新しい更新: {f['data_as_of']})")
     if res.get("skipped"):
