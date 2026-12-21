@@ -44,6 +44,8 @@ tr.okrow td.st { color: var(--ok); }
   td:nth-child(5) { color: var(--sub); font-size:.88rem; }
 }
 ul.changes { margin: 0; padding-left: 1.2em; }
+ul.changes li.alert { color: var(--warn); }
+#precheckBody h2 { margin-top: 12px; }
 footer { color: var(--sub); font-size: .85rem; margin: 18px 0 32px; }
 footer a, .note a { color: var(--accent); }
 </style>
@@ -82,6 +84,12 @@ footer a, .note a { color: var(--accent); }
   <div class="row"><input type="file" id="prevFile" accept=".json,application/json"> <button class="sub" id="usePrevBtn" type="button" disabled>この端末の前回を使う</button> <button class="sub" id="clearBtn" type="button" disabled>この端末の記録を消す</button></div>
   <div class="row" style="margin-top:10px"><button id="runBtn" type="button">確かめる</button></div>
   <div class="msg" id="msg" role="alert"></div>
+</section>
+
+<section class="card" id="precheckCard" hidden>
+  <h2 id="precheckHead">一覧の点検</h2>
+  <p class="note">公表データが無いので、登録の有無はまだ判定していません。照らす前に直す所と、照らす番号の数だけを出します(通信しない・この端末に残さない)。</p>
+  <div id="precheckBody"></div>
 </section>
 
 <section class="card" id="resultCard" hidden>
