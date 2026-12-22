@@ -28,7 +28,7 @@ from .report import format_precheck, format_text
 
 from .watch import (ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD, changes_to_csv, check_log_header, check_partners, count_records, decode_text, diff_results,
                     freshness, load_partners_csv, load_public_file, load_public_records, log_rows_csv, merge_records, partner_numbers)
-from .watch import ICS_ALARM_DAYS, describe_columns, ending_to_ics, precheck_partners, read_partners_file
+from .watch import ICS_ALARM_DAYS, describe_columns, diff_span, ending_to_ics, is_diff_name, precheck_partners, read_partners_file
 
 
 def main(argv=None):
@@ -54,6 +54,10 @@ def main(argv=None):
     ap.add_argument("--demo", nargs="?", const="11月", choices=("11月", "1月"),
                     help="見本のデータ(examples/demo/ と同じ物)で2日分を動かして見せる。"
                     "「--demo 1月」は 1月1日に個人事業者の取引先の登録が終わった後の朝(2027-01-05)を見せる")
+    ap.add_argument("--diff-only", action="store_true",
+                    help="公表データが差分だけ(全件データなし)のとき、差分に出てこない取引先を「見つからない」にせず"
+                    "「この期間に変更なし」として、差分に出てきた取引先だけを出す(0.3.30)。"
+                    "渡したファイルが全部 差分(diff_….zip)なら、--state・--prev・--period が無い時は自動でこうする")
     a = ap.parse_args(argv)
     if a.demo:
         return demo(month=a.demo)
@@ -69,6 +73,9 @@ def main(argv=None):
         return precheck(a)
     if a.prev and a.state:
         ap.error("--prev と --state は どちらか1つにしてください")
+    if a.diff_only and (a.state or a.prev or a.period):
+        ap.error("--diff-only は --state・--prev・--period と一緒には使えません(差分だけでは、差分に出てこない取引先の登録の有無が分からず、"
+                 "前回との比べ・期間の確かめが正しくできません)。全件データも渡してください")
     if a.changes_csv and not (a.prev or a.state):
         ap.error("--changes-csv は --prev か --state と一緒に使ってください(前回と比べないと「変わった」が分かりません)")
     try:
@@ -90,9 +97,17 @@ def main(argv=None):
         n = count_records(records)
         print(f"invoicewatch: 公表データを読みました({stats['rows']}行・ファイル {len(files)}つ。"
               f"うち取引先の登録番号 {n['numbers']}件・記録 {n['records']}件を使います)", file=sys.stderr)
-        res = check_partners(partners, records, on=a.date, period=a.period)
+        names = [Path(f).name for f in files]
+        diff_only = None
+        if a.diff_only or (not (a.state or a.prev or a.period) and names and all(is_diff_name(x) for x in names)):
+            # 差分だけ(0.3.30): 全件データ(数GB)を取る前でも、最近の差分で変わった取引先だけを見られる
+            diff_only = diff_span(names)
+            if not a.diff_only:
+                print("invoicewatch: 渡した公表データが全部 差分なので、差分だけで見ます(差分に出てこない取引先は「この期間に変更なし」。"
+                      "登録の有無まで見るなら全件データも渡してください)", file=sys.stderr)
+        res = check_partners(partners, records, on=a.date, period=a.period, diff_only=diff_only)
         max_age = a.max_age if a.max_age is not None else (7 if a.state else 0)
-        res["freshness"] = freshness(records, on=res["on"], max_age=max_age, names=[Path(f).name for f in files], as_of=stats["as_of"])
+        res["freshness"] = freshness(records, on=res["on"], max_age=max_age, names=names, as_of=stats["as_of"])
         if res["freshness"]["stale"]:
             f = res["freshness"]
             print(f"invoicewatch: 公表データが古いままです(一番新しい更新 {f['data_as_of']}・{f['age_days']}日前)。"
