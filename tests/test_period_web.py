@@ -111,7 +111,7 @@ class TestScreen(unittest.TestCase):
             self.assertIn(i, self.html)
 
     def test_app_passes_period_and_uses_shared_lines(self):
-        self.assertIn('IW.checkPartners(partners, records, $("onDate").value, IW.FREE_LIMIT, period || null)', self.app)
+        self.assertIn('IW.checkPartners(partners, records, $("onDate").value, IW.FREE_LIMIT, period || null, diffOnly)', self.app)  # 0.3.31: 差分だけの見方
         self.assertIn("IW.periodLines(res)", self.app)
 
     def test_still_no_network(self):
