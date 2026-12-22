@@ -68,6 +68,24 @@ def format_text(res):
         out.append(f"(公表データの一番新しい更新: {f['data_as_of']})")
     if res.get("skipped"):
         out.append(f"(上限のため {res['skipped']}件は確かめていません)")
+    # 差分だけで見たとき(0.3.30)。全件データを取らずに、渡した差分の期間に変わった取引先だけを出す
+    dlist = [r for r in rows if r.get("status") == "not_in_diff"]
+    if res.get("diff_only") is not None:
+        d = res["diff_only"]
+        span = f"{d['from']}〜{d['until']} の" if d.get("from") and d["from"] != d.get("until") else (f"{d['from']} の" if d.get("from") else "")
+        seen = [r for r in rows if r.get("number") and r.get("status") not in ("not_in_diff", "bad_number", "no_number")]
+        out.append("")
+        out.append(f"■ 差分だけで見ました(全件データなし): {span}差分 {d.get('files') or 0}つ")
+        out.append(f"■ この期間の差分に出てきた取引先: {len(seen)}件" + ("(この期間に変わった取引先はありません)" if not seen else ""))
+        for r in seen:
+            since = r.get("disposal_date") if r.get("status") == "revoked" else (r.get("expire_date") if r.get("status") == "expired" else "")
+            extra = "・".join(x for x in (f"{since} から" if since else "",
+                                          f"公表の名称 {r['public_name']}" if r.get("public_name") else "",
+                                          f"{r['ends_on']} に{STATUS_JA_END.get(r.get('ends_as'), '登録が終わる')}" if r.get("ends_on") else "",
+                                          f"更新 {r['update_date']}" if r.get("update_date") else "") if x)
+            out.append(f"  - {_who(r.get('name'), r.get('number'), r.get('kind'))}: {r.get('status_ja')}" + (f"({extra})" if extra else ""))
+        out.append(f"  差分に出てこない取引先 {len(dlist)}件は、この期間に変更がありません(登録しているか自体は、全件データか公表サイトで)")
+        out.append("  毎日見張るなら、全件データを1回取って --state で前回と比べてください(下の「次」)")
     if res.get("first_run"):
         out.append("")
         out.append("■ 初回です。今回の結果を記録しました。次回から、変わった取引先だけを先頭に出します")
@@ -132,9 +150,14 @@ def format_text(res):
                 tail += "(法人番号から作った T+法人番号 も公表データになし)"
             out.append(f"  - {r.get('name') or '(名前なし)'}{tail}")
         out.append("  登録している相手なら、請求書の登録番号を一覧に入れると次回から見張ります")
-    ok = len(rows) - len(alerts) - len(nonum)
+    ok = len(rows) - len(alerts) - len(nonum) - len([r for r in dlist if not r.get("alert")])
     out.append("")
     out.append(f"■ 問題なし: {ok}件")
+    if res.get("diff_only") is not None:
+        out.append("")
+        out.append("■ 次: 全件データ(公表サイトのダウンロードの「全件データ」)を1回取って、同じフォルダに置いて")
+        out.append("  python -m invoicewatch 取引先.csv 公表データ --state 見張り.json --text")
+        out.append("  を毎日動かすと、差分に出てこない取引先の登録の有無も確かめ、前回から変わった取引先だけを先頭に出します")
     if res.get("attribution"):
         out.append("")
         out.append(res["attribution"])
