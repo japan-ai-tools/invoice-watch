@@ -160,6 +160,7 @@
     Object.keys(IW.STATUS_JA).forEach(function (k) {
       if (res.summary[k]) sm.appendChild(el("span", IW.STATUS_JA[k] + " " + res.summary[k], "pill"));
     });
+    if (res.summary.not_in_diff) sm.appendChild(el("span", IW.NOT_IN_DIFF_JA + " " + res.summary.not_in_diff, "pill"));
     // Excel で崩れた登録番号(0.3.13)は、一覧の書き出し方の問題として1回だけ知らせる
     var broken = res.results.filter(function (r) { return r.excel_damaged; }).length;
     if (broken) sm.appendChild(el("span", "登録番号が Excel で崩れた行 " + broken + " 件(列を「文字列」にして書き出し直してください)", "pill alert"));
@@ -177,6 +178,15 @@
       tb.appendChild(tr);
     });
     $("skipped").textContent = res.skipped ? ("無料の版は先頭の " + IW.FREE_LIMIT + " 件まで。残り " + res.skipped + " 件は確かめていません。") : "";
+    // 差分だけで見た時の欄(0.3.31)。文は Python の報告と同じ(IW.diffOnlyLines)
+    var db = $("diffBox"), dl = IW.diffOnlyLines(res), dr = $("diffRows"); dr.textContent = "";
+    if (dl.length) {
+      db.hidden = false;
+      $("diffHead").textContent = dl[0].replace(/^■ /, "");
+      $("diffSeen").textContent = dl[1].replace(/^■ /, "");
+      dl.slice(2).forEach(function (line) { if (/^  - /.test(line)) dr.appendChild(el("li", line.replace(/^  - /, ""))); });
+      $("diffNote").textContent = dl.filter(function (x) { return /^  [^-]/.test(x); }).map(function (x) { return x.trim(); })[0] || "";
+    } else db.hidden = true;
     // 期間の確かめの欄(0.3.19)。文は Python の報告と同じ(IW.periodLines)
     var pb = $("periodBox"), pl = IW.periodLines(res), pg = $("periodGaps"); pg.textContent = "";
     if (pl.length) {
@@ -252,12 +262,16 @@
     // 公表データがまだ無い時は止めずに、一覧だけを点検する(0.3.28・Python の「python -m invoicewatch 取引先.csv」と同じ)
     if (!$("recordsText").value.trim()) { showPrecheck(partners, pinfo); return; }
     $("precheckCard").hidden = true;
-    function finish(records, note) {
+    function finish(records, note, names) {
       var period = $("period").value.trim();
-      var res = IW.checkPartners(partners, records, $("onDate").value, IW.FREE_LIMIT, period || null);
+      // 選んだ公表データが全部 差分なら、差分だけで見る(0.3.31・Python の自動と同じ)。前回と比べる・期間の確かめの時は今までどおり
+      var diffOnly = IW.autoDiffOnly(names, !!prev || !!period);
+      var res = IW.checkPartners(partners, records, $("onDate").value, IW.FREE_LIMIT, period || null, diffOnly);
       var changes = prev ? IW.diffResults(prev, res) : null;
       last = res; lastChanges = changes;
-      if (!isSample()) { store(res); refreshStoreButtons(); }
+      // 差分だけの結果は「前回」にしない(次に全件で確かめた日に、差分に出てこなかった取引先が全部「変わった」と届いてしまう)
+      if (!isSample() && !diffOnly) { store(res); refreshStoreButtons(); }
+      if (diffOnly) note = [note, "選んだ公表データが全部 差分なので、差分だけで見ました(差分に出てこない取引先は「この期間に変更なし」。登録の有無まで見るなら全件データも選んでください)"].filter(function (x) { return x; }).join(" ");
       // 前回と比べた日だけ「変わった取引先だけ CSV」を出す(0.3.22。Python の --changes-csv と同じ中身)
       $("changesCsvBtn").hidden = !changes;
       // これから登録が終わる取引先がある日だけ「カレンダーに入れる(.ics)」を出す(0.3.24。Python の --ics と同じ中身)
@@ -271,7 +285,7 @@
     if (recordFiles && $("recordsText").value === fileNote) {
       running = true; $("runBtn").disabled = true;
       $("msg").textContent = "公表データを読み込み中…";
-      readRecordFiles(IW.partnerNumbers(partners)).then(function (c) { finish(c.records, c.note); })
+      readRecordFiles(IW.partnerNumbers(partners)).then(function (c) { finish(c.records, c.note, recordFiles.map(function (f) { return f.name; })); })
         .catch(function (e) { $("msg").textContent = e.message || String(e); })
         .then(function () { running = false; $("runBtn").disabled = false; });
       return;
