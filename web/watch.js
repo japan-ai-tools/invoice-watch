@@ -25,6 +25,12 @@
     no_date: "日付が無く判定できない",
     no_number: "登録番号なし(登録のない相手として扱う)"
   };
+  // 差分だけで見たとき(0.3.31・Python の NOT_IN_DIFF と同じ文)。差分に出てこない番号は「見つからない」と騒がない
+  var NOT_IN_DIFF = "not_in_diff";
+  var NOT_IN_DIFF_JA = "差分に出てこない(この期間に変更なし)";
+  var NOT_IN_DIFF_NOTE = "渡した差分の期間に、この登録番号の変更(取消・失効・名称など)はありません。" +
+    "登録しているか自体は、全件データか公表サイトで確かめてください";
+  var STATUS_JA_END = { revoked: "取消", expired: "失効" };
   var ALERT = { revoked: 1, expired: 1, not_found: 1, deleted: 1, bad_number: 1, not_yet: 1, no_date: 1 };
 
   var NUM_KEYS = ["registratedNumber", "registrationNumber", "registration_number", "number", "登録番号"];
@@ -1198,7 +1204,54 @@
     return out;
   }
 
-  function checkPartners(partners, records, on, limit, period) {
+  // 公表サイトの差分データのファイル名か(Python の is_diff_name と同じ。diff_20261112.zip・見本の「…_差分_…」)
+  var DIFF_NAME = /(?:^|[^a-z])diff_(20[0-9]{6})|差分/i;
+  var FILE_DAY = /(^|[^0-9])(20[0-9]{2})(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])(?![0-9])/g;
+  function isDiffName(name) { return DIFF_NAME.test(String(name == null ? "" : name).split(/[\\/]/).pop()); }
+  function dateInName(name) {
+    var found = [], m, t = String(name == null ? "" : name);
+    FILE_DAY.lastIndex = 0;
+    while ((m = FILE_DAY.exec(t))) {
+      var d = toDate(m[2] + "-" + m[3] + "-" + m[4]);
+      if (d) found.push(d);
+      FILE_DAY.lastIndex = m.index + m[1].length + 8;
+    }
+    return found.length ? found.sort().pop() : null;
+  }
+  // 差分のファイル名の日付から、差分の期間 {from, until, files}(Python の diff_span と同じ)
+  function diffSpan(names) {
+    var days = names.map(dateInName).filter(function (d) { return d; }).sort();
+    return { from: days.length ? days[0] : "", until: days.length ? days[days.length - 1] : "", files: names.length };
+  }
+  // 選んだファイルが全部 差分なら、差分だけで見る(Python の __main__ の自動と同じ。前回と比べる・期間の確かめの時は見ない)
+  function autoDiffOnly(names, withPrevOrPeriod) {
+    if (withPrevOrPeriod || !names || !names.length) return null;
+    return names.every(isDiffName) ? diffSpan(names) : null;
+  }
+  // 「■ 差分だけで見ました」の段(Python の format_text と同じ文)。差分だけでなければ空の配列
+  function diffOnlyLines(res) {
+    var d = res && res.diff_only;
+    if (!d) return [];
+    var rows = res.results;
+    var span = d.from && d.from !== d.until ? d.from + "〜" + d.until + " の" : (d.from ? d.from + " の" : "");
+    var seen = rows.filter(function (r) { return r.number && [NOT_IN_DIFF, "bad_number", "no_number"].indexOf(r.status) < 0; });
+    var dlist = rows.filter(function (r) { return r.status === NOT_IN_DIFF; });
+    var out = ["■ 差分だけで見ました(全件データなし): " + span + "差分 " + (d.files || 0) + "つ",
+      "■ この期間の差分に出てきた取引先: " + seen.length + "件" + (seen.length ? "" : "(この期間に変わった取引先はありません)")];
+    seen.forEach(function (r) {
+      var since = r.status === "revoked" ? r.disposal_date : (r.status === "expired" ? r.expire_date : "");
+      var extra = [since ? since + " から" : "", r.public_name ? "公表の名称 " + r.public_name : "",
+        r.ends_on ? r.ends_on + " に" + (STATUS_JA_END[r.ends_as] || "登録が終わる") : "",
+        r.update_date ? "更新 " + r.update_date : ""].filter(function (x) { return x; }).join("・");
+      out.push("  - " + who(r.name, r.number, r.kind) + ": " + r.status_ja + (extra ? "(" + extra + ")" : ""));
+    });
+    out.push("  差分に出てこない取引先 " + dlist.length + "件は、この期間に変更がありません(登録しているか自体は、全件データか公表サイトで)");
+    out.push("  毎日見張るなら、全件データを1回取って --state で前回と比べてください(下の「次」)");
+    return out;
+  }
+
+  function checkPartners(partners, records, on, limit, period, diffOnly) {
+    if (diffOnly && period) throw new Error("期間の確かめ(--period)は全件データが要ります。差分だけでは登録の無かった日を決められません");
     on = toDate(on) || today();
     if (typeof period === "string") period = parsePeriod(period);
     var results = [], skipped = 0;
@@ -1220,7 +1273,9 @@
         // 登録番号の欄が空 = 登録のない相手として持っている取引先(Python の check_partners と同じ。0.3.8)
         item.status = "no_number";
         item.notes = item.notes.filter(function (n) { return n !== "登録番号がありません"; }).concat([NO_NUMBER_NOTE]);
-        if (corp) {
+        if (corp && diffOnly) {
+          item.notes.push("法人番号 " + corp + " から作った T" + corp + " は渡した差分に出てきません(登録の有無は全件データで確かめてください)");
+        } else if (corp) {
           item.corp_checked = true;
           item.notes.push("法人番号 " + corp + " から作った T" + corp + " は公表データにありません(登録のない法人の可能性が高い)");
         }
@@ -1237,6 +1292,7 @@
         item.status = "bad_number";
         if (isExcelDamaged(p.registration_number)) item.excel_damaged = true;
       }
+      else if (!records[num] && diffOnly) { item.status = NOT_IN_DIFF; item.notes.push(NOT_IN_DIFF_NOTE); }
       else if (!records[num]) item.status = "not_found";
       else {
         var pd = toDate(p.date), day = pd || on;
@@ -1293,7 +1349,7 @@
         item.amount = pa[0];
         if (pa[1]) { item.amount_unreadable = true; item.notes.push("金額「" + p.amount + "」が読めないので、金額の合計に入れていません"); }
       }
-      item.status_ja = STATUS_JA[item.status];
+      item.status_ja = item.status === NOT_IN_DIFF ? NOT_IN_DIFF_JA : STATUS_JA[item.status];
       results.push(item);
     });
     markSameNumber(results);
@@ -1308,6 +1364,10 @@
     });
     var out = { on: on, results: results, skipped: skipped, summary: summary,
       alerts: results.filter(function (r) { return r.alert; }).length };
+    if (diffOnly) {
+      out.diff_only = typeof diffOnly === "object" ? { from: diffOnly.from || "", until: diffOnly.until || "", files: diffOnly.files || 0 } : { from: "", until: "", files: 0 };
+      summary[NOT_IN_DIFF] = results.filter(function (r) { return r.status === NOT_IN_DIFF; }).length;
+    }
     if (partners.some(function (p) { return "amount" in p; })) out.amounts = amountSummary(results);
     if (period) out.period = { from: period[0], until: period[1], gaps: results.filter(function (r) { return r.gaps; }).length };
     return out;
@@ -1650,7 +1710,7 @@
 
   var api = { decodeBytes: decodeBytes, toDate: toDate, ATTRIBUTION_API: ATTRIBUTION_API, ATTRIBUTION_DOWNLOAD: ATTRIBUTION_DOWNLOAD, FREE_LIMIT: FREE_LIMIT,
     STATUS_JA: STATUS_JA, normalizeRegno: normalizeRegno, isExcelDamaged: isExcelDamaged, loadPublicRecords: loadPublicRecords,
-    loadPartnersCsv: loadPartnersCsv, readPartnersCsv: readPartnersCsv, describeColumns: describeColumns, checkPartners: checkPartners, parsePeriod: parsePeriod, periodGaps: periodGaps, periodLines: periodLines, parseAmount: parseAmount, amountLines: amountLines, diffResults: diffResults,
+    loadPartnersCsv: loadPartnersCsv, readPartnersCsv: readPartnersCsv, describeColumns: describeColumns, checkPartners: checkPartners, isDiffName: isDiffName, diffSpan: diffSpan, autoDiffOnly: autoDiffOnly, diffOnlyLines: diffOnlyLines, NOT_IN_DIFF_JA: NOT_IN_DIFF_JA, parsePeriod: parsePeriod, periodGaps: periodGaps, periodLines: periodLines, parseAmount: parseAmount, amountLines: amountLines, diffResults: diffResults,
     resultsToCsv: resultsToCsv, changesToCsv: changesToCsv, endingToIcs: endingToIcs, endingCount: endingCount, CHANGES_CSV_HEAD: CHANGES_CSV_HEAD, parseCsv: parseCsv, mergeRecords: mergeRecords, countRecords: countRecords,
     readDownloadZip: readDownloadZip, readXlsxRows: readXlsxRows, partnersFileText: partnersFileText, readPartnersFile: readPartnersFile, januaryDemo: januaryDemo, DEMO_FILES: DEMO_FILES, loadPublicRecordsBytes: loadPublicRecordsBytes, partnerNumbers: partnerNumbers, precheckPartners: precheckPartners, precheckLines: precheckLines, looksCorporate: looksCorporate, loadPublicFile: loadPublicFile, DOWNLOAD_COLUMNS: DOWNLOAD_COLUMNS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
