@@ -100,7 +100,7 @@ class TestJanuaryButton(unittest.TestCase):
 
     def test_sample_results_are_not_stored(self):
         # 見本の結果を残すと、本当の一覧を確かめる日に見本が「前回」になる
-        self.assertIn("if (!isSample()) { store(res)", self.app)
+        self.assertIn("if (!isSample() && !diffOnly) { store(res)", self.app)  # 0.3.31: 差分だけの結果も残さない
         self.assertIn('IW.DEMO_FILES["取引先.csv"]', self.app)
 
     def test_status_change_shows_the_day(self):
