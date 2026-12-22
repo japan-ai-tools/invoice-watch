@@ -35,6 +35,11 @@ STATUS_JA = {
     "no_date": "日付が無く判定できない",
     "no_number": "登録番号なし(登録のない相手として扱う)",
 }
+# 差分だけで見たとき(0.3.30)の状態。全件データが無いので「見つからない」とは言わない。ALERT には入れない
+NOT_IN_DIFF = "not_in_diff"
+NOT_IN_DIFF_JA = "差分に出てこない(この期間に変更なし)"
+NOT_IN_DIFF_NOTE = ("渡した差分の期間に、この登録番号の変更(取消・失効・名称など)はありません。"
+                    "登録しているか自体は、全件データか公表サイトで確かめてください")
 KIND_JA = {"1": "個人", "2": "法人"}
 _CHECK_DIGIT_NOTE = "法人番号の検査用数字と合いません"
 ALERT = {"revoked", "expired", "not_found", "deleted", "bad_number", "not_yet", "no_date"}
@@ -1227,9 +1232,28 @@ def amount_summary(results):
     return {"rates": [buckets[k] for k in sorted(buckets)], "no_date": no_date, "unreadable": bad}
 
 
-def check_partners(partners, records, on=None, limit=None, period=None):
+_DIFF_NAME = re.compile(r"(?:^|[^a-z])diff_(20[0-9]{6})|差分", re.I)
+
+
+def is_diff_name(name):
+    """公表サイトの差分データのファイル名か(diff_20261112.zip・diff_20261112_csv.zip の形。見本の「…_差分_…」も)。
+    全件データ(h_all_… / c_all_… など)は False"""
+    return bool(_DIFF_NAME.search(re.split(r"[\\/]", str(name))[-1]))
+
+
+def diff_span(names):
+    """差分のファイル名の日付から、差分の期間 {"from", "until", "files"} を返す(日付の無い名前は数だけ)"""
+    days = sorted(d for d in (date_in_name(n) for n in names) if d)
+    return {"from": days[0].isoformat() if days else "", "until": days[-1].isoformat() if days else "", "files": len(list(names))}
+
+
+def check_partners(partners, records, on=None, limit=None, period=None, diff_only=None):
     """取引先ごとの状態を返す。on: 判定する日(既定は今日)。limit: 確かめる件数の上限(無料の版で使う)。
-    period: (始め, 終わり) の date か parse_period の文字(0.3.18)。渡すと、その期間のうち登録が無かった日の区間を gaps に出す"""
+    period: (始め, 終わり) の date か parse_period の文字(0.3.18)。渡すと、その期間のうち登録が無かった日の区間を gaps に出す。
+    diff_only: 公表データが差分だけのとき(0.3.30)。True か diff_span の dict。差分に無い番号は「見つからない」ではなく
+    not_in_diff(この期間に変更なし・要確認にしない)。全件を取らずに、最近の差分で変わった取引先だけを見る"""
+    if diff_only and period:
+        raise ValueError("期間の確かめ(--period)は全件データが要ります。差分だけでは登録の無かった日を決められません")
     if isinstance(period, str):
         period = parse_period(period)
     on = on or date.today()
@@ -1259,7 +1283,9 @@ def check_partners(partners, records, on=None, limit=None, period=None):
             # 取引日があれば、その日の経過措置の割合を添える(登録のない相手からの仕入れ。インボイスQ&A 問113-3)
             item["status"] = "no_number"
             item["notes"] = [n for n in item["notes"] if n != "登録番号がありません"] + [NO_NUMBER_NOTE]
-            if corp:
+            if corp and diff_only:
+                item["notes"].append(f"法人番号 {corp} から作った T{corp} は渡した差分に出てきません(登録の有無は全件データで確かめてください)")
+            elif corp:
                 item["corp_checked"] = True
                 item["notes"].append(f"法人番号 {corp} から作った T{corp} は公表データにありません(登録のない法人の可能性が高い)")
             pd = _to_date(p.get("date"))
@@ -1276,6 +1302,9 @@ def check_partners(partners, records, on=None, limit=None, period=None):
             item["status"] = "bad_number"
             if is_excel_damaged(p.get("registration_number")):
                 item["excel_damaged"] = True
+        elif num not in records and diff_only:
+            item["status"] = NOT_IN_DIFF
+            item["notes"].append(NOT_IN_DIFF_NOTE)
         elif num not in records:
             item["status"] = "not_found"
         else:
@@ -1336,7 +1365,7 @@ def check_partners(partners, records, on=None, limit=None, period=None):
             if bad_amt:
                 item["amount_unreadable"] = True
                 item["notes"].append(f"金額「{p.get('amount')}」が読めないので、金額の合計に入れていません")
-        item["status_ja"] = STATUS_JA[item["status"]]
+        item["status_ja"] = NOT_IN_DIFF_JA if item["status"] == NOT_IN_DIFF else STATUS_JA[item["status"]]
         results.append(item)
     _mark_same_number(results)
     for item in results:
@@ -1347,6 +1376,9 @@ def check_partners(partners, records, on=None, limit=None, period=None):
     out = {"on": on.isoformat(), "results": results, "skipped": skipped,
            "summary": {s: sum(1 for r in results if r["status"] == s) for s in STATUS_JA},
            "alerts": sum(1 for r in results if r["alert"])}
+    if diff_only:
+        out["diff_only"] = dict(diff_only) if isinstance(diff_only, dict) else {"from": "", "until": "", "files": 0}
+        out["summary"][NOT_IN_DIFF] = sum(1 for r in results if r["status"] == NOT_IN_DIFF)
     if any("amount" in p for p in partners):
         out["amounts"] = amount_summary(results)
     if period:
