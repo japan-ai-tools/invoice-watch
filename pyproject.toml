@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "invoice-watch"
-version = "0.3.31"
+version = "0.3.32"
 description = "取引先の一覧の登録番号を国税庁の公表データと照らし、変わった取引先だけを返す(標準ライブラリだけ・照らす本体は通信しない)"
 readme = "README.md"
 requires-python = ">=3.9"
