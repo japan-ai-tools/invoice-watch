@@ -66,6 +66,11 @@ def format_text(res):
                    f"国税庁が差分を出さないので、その {f['year_end_days']}日は古さに数えていません。年明けの差分は1月4日の朝6時以降に出ます)")
     elif f.get("data_as_of"):
         out.append(f"(公表データの一番新しい更新: {f['data_as_of']})")
+    if res.get("state_records"):
+        # 0.3.32: 全件データを渡さず、見張りの記録に残した取引先の公表の記録に差分を重ねた日
+        sr = res["state_records"]
+        out.append(f"(全件データなしで、見張りの記録に残した取引先の公表の記録({sr.get('as_of') or '日付不明'} 時点)に"
+                   f"差分 {sr.get('diff_files') or 0}つを重ねて照らしました)")
     if res.get("skipped"):
         out.append(f"(上限のため {res['skipped']}件は確かめていません)")
     # 差分だけで見たとき(0.3.30)。全件データを取らずに、渡した差分の期間に変わった取引先だけを出す
