@@ -93,13 +93,24 @@ def main(argv=None):
         # 取引先の番号の記録だけを残す(0.3.20)。全件データ(数百万行)でもメモリをほとんど使わない。答えは全部を読んだときと同じ
         keep = partner_numbers(partners)
         stats = {}
-        records = merge_records(*(load_public_file(f, keep=keep, stats=stats) for f in files))
+        names = [Path(f).name for f in files]
+        all_diff = bool(names) and all(is_diff_name(x) for x in names)
+        prev_state = None
+        if a.state and Path(a.state).exists():
+            prev_state = json.loads(Path(a.state).read_text(encoding="utf-8"))
+        base = None
+        if a.state and all_diff and prev_state is not None:
+            # 0.3.32: 見張りの記録に残した取引先の公表の記録の上に、今日の差分だけを重ねる(毎日 全件データを取らなくてよい)
+            base = state_records(prev_state, keep)
+        records = merge_records(*([base["records"]] if base else []), *(load_public_file(f, keep=keep, stats=stats) for f in files))
         n = count_records(records)
         print(f"invoicewatch: 公表データを読みました({stats['rows']}行・ファイル {len(files)}つ。"
               f"うち取引先の登録番号 {n['numbers']}件・記録 {n['records']}件を使います)", file=sys.stderr)
-        names = [Path(f).name for f in files]
+        if base:
+            print(f"invoicewatch: 見張りの記録に残した取引先の公表の記録({base['as_of'] or '日付不明'} 時点・{base['from']})に、"
+                  f"渡した差分 {len(files)}つを重ねました(全件データは要りません)", file=sys.stderr)
         diff_only = None
-        if a.diff_only or (not (a.state or a.prev or a.period) and names and all(is_diff_name(x) for x in names)):
+        if a.diff_only or (not (a.state or a.prev or a.period) and all_diff):
             # 差分だけ(0.3.30): 全件データ(数GB)を取る前でも、最近の差分で変わった取引先だけを見られる
             diff_only = diff_span(names)
             if not a.diff_only:
@@ -115,11 +126,12 @@ def main(argv=None):
         if a.prev:
             res["changes"] = diff_results(json.loads(Path(a.prev).read_text(encoding="utf-8")), res)
         elif a.state:
-            st = Path(a.state)
-            if st.exists():
-                res["changes"] = diff_results(json.loads(st.read_text(encoding="utf-8")), res)
+            if prev_state is not None:
+                res["changes"] = diff_results(prev_state, res)
             else:
                 res["first_run"] = True
+        if base:
+            res["state_records"] = {"as_of": base["as_of"], "from": base["from"], "diff_files": len(files)}
     except (OSError, ValueError, UnicodeDecodeError, zipfile.BadZipFile) as e:  # json.JSONDecodeError は ValueError の仲間
         print(f"invoicewatch: 動かせませんでした: {e}", file=sys.stderr)
         return 2
@@ -137,7 +149,13 @@ def main(argv=None):
         print(f"invoicewatch: これから登録が終わる取引先 {ics.count('BEGIN:VEVENT')}件の予定を {a.ics} に書きました"
               f"(終わる日の終日・{ICS_ALARM_DAYS}日前に知らせる)", file=sys.stderr)
     if a.state:
-        _write_state(Path(a.state), text)
+        saved = dict(res)
+        if base or not all_diff:
+            # 全件データ(か Web-API の記録)と照らした時と、前回の記録に差分を重ねた時だけ、次の回の土台を残す。
+            # 差分だけで初めて動かした記録は土台にしない(差分に出てこない取引先の登録の有無が分からないため)
+            saved["public_records"] = public_records_for_state(records, keep, res["freshness"].get("data_as_of", ""),
+                                                               base["from"] if base else ("・".join(names[:3]) + ("…" if len(names) > 3 else "")))
+        _write_state(Path(a.state), json.dumps(saved, ensure_ascii=False, indent=2))
     if a.log:
         _append_log(Path(a.log), log_data, res, a.source)
     print(format_text(res) if a.text else text, end="" if a.text else "\n")
@@ -188,6 +206,44 @@ def expand_records(args):
         else:
             out.append(a)
     return out
+
+
+STATE_RECORDS_VERSION = 1
+
+
+def public_records_for_state(records, keep, as_of, source):
+    """見張りの記録(--state)に残す、取引先の番号の公表の記録(0.3.32)。次の回は全件データなしで、差分だけを重ねて見張れる。
+    numbers: 全件データで確かめた番号(公表データに無かった番号も入る=次の回も「見つからない」のまま。差分で新しく登録されれば出る)。
+    同じ記録は1つにまとめる(同じ差分を何度渡しても増えない)。並びは最初に出てきた順のまま(判定の選び方を変えない)"""
+    out = {}
+    for num in sorted(keep):
+        seen, rows = set(), []
+        for r in records.get(num, []):
+            k = json.dumps(r, ensure_ascii=False, sort_keys=True)
+            if k not in seen:
+                seen.add(k)
+                rows.append(r)
+        if rows:
+            out[num] = rows
+    return {"version": STATE_RECORDS_VERSION, "as_of": as_of, "from": source, "numbers": sorted(keep), "records": out}
+
+
+def state_records(state, keep):
+    """見張りの記録から、差分を重ねる土台を取り出す(0.3.32)。使えない時は ValueError(何も書かずに止める)"""
+    pr = state.get("public_records") if isinstance(state, dict) else None
+    if not isinstance(pr, dict) or not isinstance(pr.get("records"), dict) or not isinstance(pr.get("numbers"), list):
+        raise ValueError("渡した公表データが全部 差分ですが、見張りの記録に取引先の公表の記録が残っていません"
+                         "(0.3.31 以前の版で作った記録か、差分だけで始めた記録)。1回だけ全件データも一緒に渡してください。"
+                         "次の回からは差分だけで見張れます")
+    if pr.get("version") != STATE_RECORDS_VERSION:
+        raise ValueError(f"見張りの記録の公表の記録の版({pr.get('version')})が読めません。1回だけ全件データも一緒に渡してください")
+    new = sorted(set(keep) - set(pr["numbers"]))
+    if new:
+        raise ValueError(f"取引先の一覧に、前回の見張りの後に足した登録番号が {len(new)}件あります({'・'.join(new[:3])}"
+                         f"{'…' if len(new) > 3 else ''})。差分だけでは その取引先の登録の有無が分からないので、"
+                         "1回だけ全件データも一緒に渡してください(次の回からは差分だけで見張れます)")
+    recs = {n: [dict(r) for r in v] for n, v in pr["records"].items() if n in keep and isinstance(v, list)}
+    return {"records": recs, "as_of": pr.get("as_of") or "", "from": pr.get("from") or "前回の全件データ"}
 
 
 def _write_state(path, text):
